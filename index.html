@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f6f7f3" />
+    <meta
+      name="description"
+      content="A private, local-first personal finance dashboard."
+    />
+    <title>Ledgerly — Personal finance</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <a class="brand" href="/" data-page-link="overview" aria-label="Ledgerly home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none">
+              <path d="M7 22.5 13.2 16l4.3 4.5L25 11" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M19.5 11H25v5.5" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <span>ledgerly</span>
+        </a>
+
+        <div class="nav-label">WORKSPACE</div>
+        <nav class="navigation" aria-label="Main navigation">
+          <a class="nav-item active" href="/" data-page="overview" aria-current="page">
+            <span class="nav-icon">↗</span> Net Worth
+          </a>
+          <a class="nav-item" href="/accounts" data-page="accounts">
+            <span class="nav-icon">▤</span> Accounts
+            <span class="nav-count" id="account-count">0</span>
+          </a>
+          <a class="nav-item" href="/monthly" data-page="monthly">
+            <span class="nav-icon">▦</span> Monthly sheet
+          </a>
+          <a class="nav-item" href="/spending" data-page="spending">
+            <span class="nav-icon">◷</span> Monthly spending
+          </a>
+          <a class="nav-item" href="/goals" data-page="goals">
+            <span class="nav-icon">◎</span> Savings goals
+          </a>
+          <a class="nav-item" href="/investments" data-page="investments">
+            <span class="nav-icon">↗</span> Investments
+          </a>
+          <a class="nav-item" href="/profile" data-page="profile">
+            <span class="nav-icon">⚙</span> Profile & settings
+          </a>
+        </nav>
+
+        <div class="sidebar-bottom">
+          <div class="privacy-card">
+            <span class="privacy-icon">◈</span>
+            <div>
+              <strong>Your data stays yours</strong>
+              <p>Stored in a local SQLite database.</p>
+            </div>
+          </div>
+          <button class="profile" id="profile-link" type="button" data-page-link="profile">
+            <span class="avatar" id="sidebar-avatar">R</span>
+            <div class="profile-copy">
+              <strong id="sidebar-name">Rashtra</strong>
+              <span id="sidebar-currency">Personal · INR</span>
+            </div>
+            <span class="profile-menu" aria-hidden="true">···</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <header class="topbar">
+          <div class="breadcrumb"><span id="breadcrumb-profile">Rashtra</span><span class="crumb-separator">/</span><strong id="breadcrumb-current">Net Worth</strong></div>
+          <div class="topbar-actions">
+            <button class="icon-button" id="export-button" title="Export backup" aria-label="Export backup">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            </button>
+            <button class="icon-button" id="privacy-toggle" data-privacy-toggle type="button" title="Mask financial values" aria-label="Mask financial values" aria-pressed="false">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /><circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.7" /></svg>
+            </button>
+            <button class="button button-primary" data-open-form="transaction">
+              <span class="plus">+</span> Add transaction
+            </button>
+          </div>
+        </header>
+
+        <section class="page active" id="page-overview">
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">YOUR FINANCIAL SNAPSHOT</p>
+              <h1>Net Worth<span class="heading-period">.</span></h1>
+              <p class="page-subtitle">Track your assets, debts, accounts, and goal progress.</p>
+            </div>
+            <div class="month-control month-picker" data-month-picker>
+              <button class="month-step" type="button" data-month-shift="-1" aria-label="Previous month">‹</button>
+              <select class="month-picker-month" aria-label="Month"></select>
+              <select class="month-picker-year" aria-label="Year"></select>
+              <button class="month-step" type="button" data-month-shift="1" aria-label="Next month">›</button>
+              <button class="month-today" type="button" data-month-today>Today</button>
+            </div>
+          </div>
+
+          <div class="overview-grid">
+            <article class="balance-card">
+              <div class="balance-card-top">
+                <span class="card-overline">NET WORTH</span>
+                <span class="balance-symbol">↗</span>
+              </div>
+              <div class="balance-amount" id="total-balance">₹0</div>
+              <div class="balance-foot">
+                <span class="balance-dot"></span>
+                <span id="balance-caption">Across 0 accounts</span>
+                <button class="text-link light-link" data-page-link="accounts">View accounts <span>→</span></button>
+              </div>
+              <div class="balance-decoration decoration-one"></div>
+              <div class="balance-decoration decoration-two"></div>
+            </article>
+
+            <article class="stat-card">
+              <div class="stat-card-heading"><span class="stat-icon spend-icon">↗</span><span class="card-overline">SPENT THIS MONTH</span></div>
+              <div class="stat-amount" id="month-spending">₹0</div>
+              <p class="stat-note">Out of your accounts</p>
+              <div class="stat-bottom"><span class="mini-bars spend-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="stat-caption">Monthly total</span></div>
+            </article>
+          </div>
+
+          <section class="panel net-worth-breakdown">
+            <div class="panel-heading">
+              <div><h2>Where your net worth sits</h2><p>Accounts are counted once. Add investments as Investment accounts; debt is subtracted.</p></div>
+            </div>
+            <div class="net-worth-breakdown-items">
+              <div><span>Cash &amp; banks</span><strong id="net-worth-cash">₹0</strong></div>
+              <div><span>Annual reserves</span><strong id="net-worth-reserves">₹0</strong></div>
+              <div><span>Investments</span><strong id="net-worth-investments">₹0</strong></div>
+              <div><span>Other assets</span><strong id="net-worth-other">₹0</strong></div>
+              <div><span>Credit card debt</span><strong id="net-worth-debt">₹0</strong></div>
+            </div>
+          </section>
+
+          <div class="section-grid">
+            <section class="panel accounts-panel">
+              <div class="panel-heading">
+                <div><h2>Your accounts</h2><p>Keep all your balances in one place.</p></div>
+                <button class="text-link" data-page-link="accounts">All accounts <span>→</span></button>
+              </div>
+              <div class="account-list compact-list" id="overview-accounts"></div>
+              <div class="empty-state compact-empty" id="overview-accounts-empty">
+                <span class="empty-illustration">▤</span>
+                <strong>Your accounts will show up here</strong>
+                <p>Add a bank, savings, or cash account to get started.</p>
+                <button class="button button-outline" data-open-form="account">+ Add your first account</button>
+              </div>
+            </section>
+
+            <section class="panel goals-panel overview-savings-panel">
+              <div class="panel-heading">
+                <div><h2>Monthly savings plan</h2><p id="overview-savings-month">Targets and transfers for this month.</p></div>
+                <button class="text-link" data-page-link="monthly">Manage plan <span>→</span></button>
+              </div>
+              <div class="overview-savings-summary" id="overview-savings-summary"></div>
+              <div id="overview-savings-list" class="savings-target-list"></div>
+              <div class="empty-state compact-empty" id="overview-savings-empty">
+                <span class="empty-illustration goal-empty-icon">↗</span>
+                <strong>No monthly savings targets</strong>
+                <p>Add targets on the Monthly sheet and link transfers to track progress.</p>
+                <button class="button button-outline" data-page-link="monthly">Open monthly sheet</button>
+              </div>
+            </section>
+
+            <section class="panel goals-panel overview-goals-panel">
+              <div class="panel-heading">
+                <div><h2>Savings goals</h2><p>Progress includes linked investments.</p></div>
+                <button class="text-link" data-page-link="goals">All goals <span>→</span></button>
+              </div>
+              <div id="overview-goals" class="goal-list"></div>
+              <div class="empty-state compact-empty" id="overview-goals-empty">
+                <span class="empty-illustration goal-empty-icon">◎</span>
+                <strong>No savings goals yet</strong>
+                <p>Create a goal to track its current progress.</p>
+                <button class="button button-outline" data-open-form="goal">+ Create a goal</button>
+              </div>
+            </section>
+          </div>
+
+          <section class="panel transactions-panel">
+            <div class="panel-heading">
+              <div><h2>Recent transactions</h2><p>Your latest money moves.</p></div>
+              <button class="text-link" data-page-link="spending">View spending <span>→</span></button>
+            </div>
+            <div id="overview-transactions" class="transaction-list"></div>
+            <div class="empty-state compact-empty transaction-empty" id="overview-transactions-empty">
+              <span class="empty-illustration">↔</span>
+              <strong>No transactions yet</strong>
+              <p>Add your income and spending to see your monthly picture.</p>
+              <button class="button button-outline" data-open-form="transaction">+ Add a transaction</button>
+            </div>
+          </section>
+        </section>
+
+        <section class="page" id="page-accounts">
+          <div class="page-heading">
+            <div><p class="eyebrow">YOUR MONEY, ORGANIZED</p><h1>Accounts<span class="heading-period">.</span></h1><p class="page-subtitle">See your balances together, in one simple view.</p></div>
+            <button class="button button-primary" data-open-form="account"><span class="plus">+</span> Add account</button>
+          </div>
+          <div class="summary-strip">
+            <div><span class="summary-label">NET BALANCE</span><strong id="accounts-total">₹0</strong></div>
+            <div><span class="summary-label">ACCOUNTS</span><strong id="accounts-number">0</strong></div>
+            <div><span class="summary-label">CURRENCY</span><strong data-currency>INR · ₹</strong></div>
+          </div>
+          <div class="account-grid" id="accounts-grid"></div>
+          <div class="empty-state page-empty" id="accounts-empty">
+            <span class="empty-illustration">▤</span><strong>Start with an account</strong>
+            <p>Add your bank, savings, cash, or credit account to see your total balance here.</p>
+            <button class="button button-primary" data-open-form="account"><span class="plus">+</span> Add your first account</button>
+          </div>
+        </section>
+
+        <section class="page" id="page-monthly">
+          <div class="page-heading">
+            <div>
+              <p class="eyebrow">YOUR MONTHLY PLAN, IN ONE PLACE</p>
+              <h1>Monthly sheet<span class="heading-period">.</span></h1>
+              <p class="page-subtitle">Track salary, allocations, and credit card spending. Previous months stay saved.</p>
+            </div>
+            <div class="month-control month-picker" data-month-picker>
+              <button class="month-step" type="button" data-month-shift="-1" aria-label="Previous month">‹</button>
+              <select class="month-picker-month" aria-label="Month"></select>
+              <select class="month-picker-year" aria-label="Year"></select>
+              <button class="month-step" type="button" data-month-shift="1" aria-label="Next month">›</button>
+              <button class="month-today" type="button" data-month-today>Today</button>
+            </div>
+          </div>
+          <div class="month-toolbar">
+            <div class="month-toolbar-note">
+              <span class="privacy-icon">◈</span>
+              <span>Record one amount per row and mark it done when completed.</span>
+              <span class="month-save-status" id="month-save-status" role="status" aria-live="polite">Changes save automatically.</span>
+            </div>
+            <div class="month-copy-controls">
+              <label for="copy-source-month">Copy month</label>
+              <select id="copy-source-month" aria-label="Month to copy"></select>
+              <button class="button button-outline" id="copy-month-button">Copy</button>
+            </div>
+          </div>
+          <div class="monthly-summary" id="monthly-summary"></div>
+          <div class="monthly-sections">
+            <section class="panel monthly-panel" data-month-section="plan">
+              <div class="panel-heading">
+                <div><h2>Plan · allocations</h2><p>How you intend to allocate your money.</p></div>
+                <div class="monthly-section-actions">
+                  <button class="button button-outline button-small clear-section-button" type="button" data-clear-month-section="plan" disabled>Clear rows</button>
+                  <button class="button button-outline button-small" type="button" data-add-budget="plan">+ Add row</button>
+                </div>
+              </div>
+              <div class="budget-table-wrap"><table class="budget-table"><thead><tr><th>Allocation</th><th>Amount</th><th>Done</th><th></th></tr></thead><tbody id="budget-plan-rows"></tbody><tfoot id="budget-plan-total"></tfoot></table></div>
+              <div class="empty-table" id="budget-plan-empty">No allocation rows for this month yet. Add one to start your plan.</div>
+            </section>
+            <section class="panel monthly-panel" data-month-section="credit_card">
+              <div class="panel-heading credit-card-panel-heading">
+                <div><h2>Credit cards</h2><p>Track a monthly amount for each card.</p></div>
+                <div class="credit-card-panel-actions">
+                  <button class="button button-outline button-small clear-section-button" type="button" data-clear-month-section="credit_card" disabled>Clear rows</button>
+                  <button class="button button-primary button-small" id="add-default-credit-cards" type="button">Add my cards</button>
+                  <button class="button button-outline button-small" type="button" data-add-budget="credit_card">+ Add row</button>
+                </div>
+              </div>
+              <div class="budget-table-wrap"><table class="budget-table"><thead><tr><th>Card</th><th>Amount</th><th>Done</th><th></th></tr></thead><tbody id="budget-credit_card-rows"></tbody><tfoot id="budget-credit_card-total"></tfoot></table></div>
+              <div class="empty-table" id="budget-credit_card-empty">No card rows for this month yet. Add one to start tracking.</div>
+            </section>
+          </div>
+          <section class="panel monthly-panel monthly-savings-panel">
+            <div class="panel-heading savings-panel-heading">
+              <div><h2>Savings plan · targets</h2><p>Set monthly saving amounts and reuse your saved defaults.</p></div>
+              <div class="savings-panel-actions">
+                <button class="button button-outline button-small clear-section-button" type="button" data-clear-month-section="savings" disabled>Clear rows</button>
+                <button class="button button-primary button-small" id="load-savings-defaults" type="button">Load defaults</button>
+                <button class="button button-outline button-small" id="edit-savings-defaults" type="button">Edit defaults</button>
+                <button class="button button-outline button-small" type="button" data-add-savings-target>+ Add target</button>
+              </div>
+            </div>
+            <div class="savings-plan-summary" id="monthly-savings-summary"></div>
+            <div id="monthly-savings-list" class="savings-target-list"></div>
+            <div class="empty-table" id="monthly-savings-empty">No savings targets for this month yet. Load defaults or add a target to start your plan.</div>
+          </section>
+          <p class="monthly-footnote">Remaining from salary is salary received minus all sheet amounts; it can be negative when allocations exceed salary. Plan rows can also contain negative adjustments or carryovers; credit card amounts stay nonnegative. Sheet amounts stay separate from transaction records. Copying carries over salary, row names, and amounts, and resets the done status.</p>
+        </section>
+
+        <section class="page" id="page-spending">
+          <div class="page-heading">
+            <div><p class="eyebrow">KNOW WHERE IT GOES</p><h1>Monthly spending<span class="heading-period">.</span></h1><p class="page-subtitle">Your month, broken down by category.</p></div>
+            <div class="month-control month-picker" data-month-picker>
+              <button class="month-step" type="button" data-month-shift="-1" aria-label="Previous month">‹</button>
+              <select class="month-picker-month" aria-label="Month"></select>
+              <select class="month-picker-year" aria-label="Year"></select>
+              <button class="month-step" type="button" data-month-shift="1" aria-label="Next month">›</button>
+              <button class="month-today" type="button" data-month-today>Today</button>
+            </div>
+          </div>
+          <div class="spending-overview">
+            <article class="spending-total-card">
+              <span class="card-overline">TOTAL SPENT THIS MONTH</span>
+              <strong id="spending-total">₹0</strong>
+              <span class="spending-subtitle" id="spending-count">0 transactions this month</span>
+            </article>
+            <article class="panel category-panel">
+              <div class="panel-heading"><div><h2>Spending by category</h2><p>See what makes up your month.</p></div></div>
+              <div class="category-list" id="category-breakdown"></div>
+              <div class="empty-state compact-empty" id="category-empty"><span class="empty-illustration">◷</span><strong>Your spending breakdown starts here</strong><p>Add an expense to see your categories.</p></div>
+            </article>
+          </div>
+          <section class="panel transactions-panel spending-transactions">
+            <div class="panel-heading"><div><h2>Transactions</h2><p>Income and expenses for the selected month.</p></div><button class="button button-outline button-small" data-open-form="transaction">+ Add transaction</button></div>
+            <div id="spending-transactions-list" class="transaction-list"></div>
+            <div class="empty-state compact-empty" id="spending-transactions-empty"><strong>No activity for this month</strong><p>When you add transactions, they’ll appear here.</p></div>
+          </section>
+        </section>
+
+        <section class="page" id="page-goals">
+          <div class="page-heading">
+            <div><p class="eyebrow">MAKE ROOM FOR WHAT MATTERS</p><h1>Savings goals<span class="heading-period">.</span></h1><p class="page-subtitle">Set a target, add what you’ve saved, and celebrate the progress.</p></div>
+            <button class="button button-primary" data-open-form="goal"><span class="plus">+</span> Create goal</button>
+          </div>
+          <div class="goal-summary" id="goal-summary"></div>
+          <div class="goal-grid" id="goals-grid"></div>
+          <div class="empty-state page-empty" id="goals-empty"><span class="empty-illustration goal-empty-icon">◎</span><strong>What are you saving for?</strong><p>It could be a trip, a rainy day, or anything that matters to you.</p><button class="button button-primary" data-open-form="goal"><span class="plus">+</span> Create your first goal</button></div>
+        </section>
+
+        <section class="page" id="page-investments">
+          <div class="page-heading">
+            <div><p class="eyebrow">YOUR INVESTMENT PORTFOLIO</p><h1>Investments<span class="heading-period">.</span></h1><p class="page-subtitle">Track current values, linked accounts, and goal progress.</p></div>
+            <button class="button button-primary" data-open-form="holding"><span class="plus">+</span> Add investment</button>
+          </div>
+          <section class="holdings-section">
+            <div class="panel-heading">
+              <div><h2>Current investments</h2><p>Manually update current values; these count toward net worth and any linked goal.</p></div>
+            </div>
+            <div class="investment-summary" id="holdings-summary"></div>
+            <div class="investment-grid" id="holdings-grid"></div>
+            <div class="empty-state page-empty" id="holdings-empty"><span class="empty-illustration invest-empty-icon">↗</span><strong>No current investments yet</strong><p>Add stocks, mutual funds, FDs, or other holdings and link them to an account.</p><button class="button button-primary" data-open-form="holding"><span class="plus">+</span> Add your first investment</button></div>
+          </section>
+        </section>
+        <section class="page" id="page-profile">
+          <div class="page-heading">
+            <div><p class="eyebrow">YOUR LOCAL WORKSPACE</p><h1>Profile & settings<span class="heading-period">.</span></h1><p class="page-subtitle">Your profile is stored in this app’s private local database.</p></div>
+          </div>
+          <section class="panel profile-settings-panel">
+            <div class="panel-heading"><div><h2>Personal profile</h2><p>Change how your workspace is labelled.</p></div></div>
+            <form id="profile-form" class="profile-form">
+              <div class="field"><label for="profile-display-name">Display name</label><input id="profile-display-name" name="displayName" maxlength="80" required /></div>
+              <div class="field"><label for="profile-currency">Preferred currency</label><select id="profile-currency" name="currency"><option value="INR">Indian rupee · INR</option><option value="USD">US dollar · USD</option><option value="EUR">Euro · EUR</option><option value="GBP">British pound · GBP</option><option value="CAD">Canadian dollar · CAD</option><option value="AUD">Australian dollar · AUD</option><option value="JPY">Japanese yen · JPY</option></select><p class="form-hint">Changes the currency label and formatting only; it does not convert stored amounts.</p></div>
+              <div class="profile-form-actions"><button class="button button-primary" type="submit">Save profile</button></div>
+            </form>
+          </section>
+          <section class="panel storage-info-panel"><span class="privacy-icon">◈</span><div><h2>Local database</h2><p>Your data is saved in <code>data/ledgerly.sqlite</code> in this project folder. This file is ignored by Git and is not uploaded when you push the project. Export a backup regularly; the database currently lives on this computer and is not synced.</p></div></section>
+        </section>
+        <footer class="app-footer"><span>Made for your money, and only your money.</span><button class="footer-link" id="import-button">Restore from backup</button><input id="import-file" type="file" accept="application/json,.json" hidden /></footer>
+      </main>
+    </div>
+
+    <dialog class="form-dialog" id="form-dialog">
+      <div class="dialog-header">
+        <div><p class="eyebrow">YOUR PERSONAL FINANCE</p><h2 id="dialog-title">Add account</h2></div>
+        <div class="dialog-header-actions">
+          <button class="icon-button" id="dialog-privacy-toggle" data-privacy-toggle type="button" title="Mask financial values" aria-label="Mask financial values" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /><circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.7" /></svg>
+          </button>
+          <button class="dialog-close" id="dialog-close" aria-label="Close dialog">×</button>
+        </div>
+      </div>
+      <form id="entry-form">
+        <div id="form-fields"></div>
+        <div class="dialog-actions"><button type="button" class="button button-outline" id="cancel-form">Cancel</button><button type="submit" class="button button-primary" id="submit-form">Save</button></div>
+      </form>
+    </dialog>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

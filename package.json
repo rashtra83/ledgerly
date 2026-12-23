@@ -1,0 +1,16 @@
+{
+  "name": "ledgerly-personal-finance",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A private, local-first personal finance dashboard.",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/database.test.js test/server.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "sql.js": "^1.13.0"
+  }
+}
