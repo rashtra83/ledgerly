@@ -80,7 +80,7 @@
             <button class="icon-button" id="privacy-toggle" data-privacy-toggle type="button" title="Mask financial values" aria-label="Mask financial values" aria-pressed="false">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /><circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.7" /></svg>
             </button>
-            <button class="button button-primary" data-open-form="transaction">
+            <button class="button button-primary" id="topbar-add-transaction" data-open-form="transaction">
               <span class="plus">+</span> Add transaction
             </button>
           </div>
@@ -121,22 +121,22 @@
             <article class="stat-card">
               <div class="stat-card-heading"><span class="stat-icon spend-icon">↗</span><span class="card-overline">SPENT THIS MONTH</span></div>
               <div class="stat-amount" id="month-spending">₹0</div>
-              <p class="stat-note">Out of your accounts</p>
+              <p class="stat-note">Monthly spending tracker</p>
               <div class="stat-bottom"><span class="mini-bars spend-bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class="stat-caption">Monthly total</span></div>
             </article>
           </div>
 
           <section class="panel net-worth-breakdown">
             <div class="panel-heading">
-              <div><h2>Where your net worth sits</h2><p>Accounts are counted once. Add investments as Investment accounts; debt is subtracted.</p></div>
+              <div><h2>Where your net worth sits</h2><p>The chart shows positive asset balances. Credit card debt is deducted from net worth.</p></div>
             </div>
-            <div class="net-worth-breakdown-items">
+            <div class="asset-chart-layout"><div id="asset-chart"></div><div class="net-worth-breakdown-items">
               <div><span>Cash &amp; banks</span><strong id="net-worth-cash">₹0</strong></div>
               <div><span>Annual reserves</span><strong id="net-worth-reserves">₹0</strong></div>
               <div><span>Investments</span><strong id="net-worth-investments">₹0</strong></div>
               <div><span>Other assets</span><strong id="net-worth-other">₹0</strong></div>
               <div><span>Credit card debt</span><strong id="net-worth-debt">₹0</strong></div>
-            </div>
+            </div></div>
           </section>
 
           <div class="section-grid">
@@ -246,6 +246,13 @@
           </div>
           <div class="monthly-summary" id="monthly-summary"></div>
           <div class="monthly-sections">
+            <section class="panel monthly-panel extra-money-panel">
+              <div class="extra-money-heading">
+                <div><h2>Additional money</h2><p>Other funds available this month. These entries do not change net worth.</p></div>
+                <button class="button button-primary button-small" type="button" data-open-form="monthly-extra-money">+ Add source</button>
+              </div>
+              <div id="monthly-extra-money-list" class="extra-money-list"></div>
+            </section>
             <section class="panel monthly-panel" data-month-section="plan">
               <div class="panel-heading">
                 <div><h2>Plan · allocations</h2><p>How you intend to allocate your money.</p></div>
@@ -254,8 +261,20 @@
                   <button class="button button-outline button-small" type="button" data-add-budget="plan">+ Add row</button>
                 </div>
               </div>
-              <div class="budget-table-wrap"><table class="budget-table"><thead><tr><th>Allocation</th><th>Amount</th><th>Done</th><th></th></tr></thead><tbody id="budget-plan-rows"></tbody><tfoot id="budget-plan-total"></tfoot></table></div>
+              <div class="budget-table-wrap plan-table-wrap"><table class="budget-table plan-budget-table"><thead><tr><th>Allocation</th><th>Category</th><th>Amount</th><th>Done</th><th></th></tr></thead><tbody id="budget-plan-rows"></tbody><tfoot id="budget-plan-total"></tfoot></table></div>
               <div class="empty-table" id="budget-plan-empty">No allocation rows for this month yet. Add one to start your plan.</div>
+              <div class="plan-sync-notice" id="plan-sync-notice" hidden>
+                <p id="plan-sync-description"></p>
+                <button class="button button-outline button-small" type="button" id="sync-plan-amounts">Sync recorded amounts</button>
+              </div>
+            </section>
+            <section class="panel chart-panel allocation-chart-panel">
+              <div class="panel-heading"><div><h2>Needs, wants &amp; savings</h2><p>Plan allocations and remaining available money for this month.</p></div></div>
+              <div id="allocation-chart"></div>
+            </section>
+            <section class="panel monthly-panel" id="plan-actions-panel" hidden>
+              <div class="panel-heading"><div><h2>Recorded plan actions</h2><p>Investment contributions and loan payments recorded for this month.</p></div></div>
+              <div id="plan-actions-list"></div>
             </section>
             <section class="panel monthly-panel" data-month-section="credit_card">
               <div class="panel-heading credit-card-panel-heading">
@@ -284,7 +303,7 @@
             <div id="monthly-savings-list" class="savings-target-list"></div>
             <div class="empty-table" id="monthly-savings-empty">No savings targets for this month yet. Load defaults or add a target to start your plan.</div>
           </section>
-          <p class="monthly-footnote">Remaining from salary is salary received minus all sheet amounts; it can be negative when allocations exceed salary. Plan rows can also contain negative adjustments or carryovers; credit card amounts stay nonnegative. Sheet amounts stay separate from transaction records. Copying carries over salary, row names, and amounts, and resets the done status.</p>
+          <p class="monthly-footnote">Remaining money is salary plus additional money minus Plan allocations. Sheet amounts stay separate from transaction records. Copying carries over salary, additional sources and Plan rows when the destination has none, and resets the done status.</p>
         </section>
 
         <section class="page" id="page-spending">
@@ -298,22 +317,26 @@
               <button class="month-today" type="button" data-month-today>Today</button>
             </div>
           </div>
+          <div class="month-toolbar spending-copy-toolbar">
+            <p class="month-toolbar-note">Copy spending entries from a saved month.</p>
+            <div class="month-copy-controls"><label for="copy-spending-source">Copy month</label><select id="copy-spending-source"></select><button class="button button-outline" id="copy-spending-button" type="button">Copy</button></div>
+          </div>
           <div class="spending-overview">
             <article class="spending-total-card">
               <span class="card-overline">TOTAL SPENT THIS MONTH</span>
               <strong id="spending-total">₹0</strong>
-              <span class="spending-subtitle" id="spending-count">0 transactions this month</span>
+              <span class="spending-subtitle" id="spending-count">0 entries this month</span>
             </article>
             <article class="panel category-panel">
               <div class="panel-heading"><div><h2>Spending by category</h2><p>See what makes up your month.</p></div></div>
-              <div class="category-list" id="category-breakdown"></div>
-              <div class="empty-state compact-empty" id="category-empty"><span class="empty-illustration">◷</span><strong>Your spending breakdown starts here</strong><p>Add an expense to see your categories.</p></div>
+              <div class="spending-chart-layout"><div id="spending-category-chart"></div><div class="category-list" id="category-breakdown"></div></div>
+              <div class="empty-state compact-empty" id="category-empty"><span class="empty-illustration">◷</span><strong>Your spending breakdown starts here</strong><p>Add a spending entry to see your categories.</p></div>
             </article>
           </div>
           <section class="panel transactions-panel spending-transactions">
-            <div class="panel-heading"><div><h2>Transactions</h2><p>Income and expenses for the selected month.</p></div><button class="button button-outline button-small" data-open-form="transaction">+ Add transaction</button></div>
-            <div id="spending-transactions-list" class="transaction-list"></div>
-            <div class="empty-state compact-empty" id="spending-transactions-empty"><strong>No activity for this month</strong><p>When you add transactions, they’ll appear here.</p></div>
+            <div class="panel-heading"><div><h2>Spending entries</h2><p>Monthly tracking only. Entries do not change account balances or net worth.</p></div><button class="button button-outline button-small" data-open-form="monthly-spending">+ Add spending</button></div>
+            <div id="monthly-spending-list" class="monthly-spending-list"></div>
+            <div class="empty-state compact-empty" id="monthly-spending-empty"><strong>No spending entries for this month</strong><p>Add rent, cook, groceries or other spending to start tracking.</p></div>
           </section>
         </section>
 
@@ -325,6 +348,10 @@
           <div class="goal-summary" id="goal-summary"></div>
           <div class="goal-grid" id="goals-grid"></div>
           <div class="empty-state page-empty" id="goals-empty"><span class="empty-illustration goal-empty-icon">◎</span><strong>What are you saving for?</strong><p>It could be a trip, a rainy day, or anything that matters to you.</p><button class="button button-primary" data-open-form="goal"><span class="plus">+</span> Create your first goal</button></div>
+          <details class="archived-goals" id="archived-goals" hidden>
+            <summary>Archived goals <span id="archived-goal-count"></span></summary>
+            <div class="goal-grid" id="archived-goals-grid"></div>
+          </details>
         </section>
 
         <section class="page" id="page-investments">
@@ -337,7 +364,20 @@
               <div><h2>Current investments</h2><p>Manually update current values; these count toward net worth and any linked goal.</p></div>
             </div>
             <div class="investment-summary" id="holdings-summary"></div>
-            <div class="investment-grid" id="holdings-grid"></div>
+            <div class="holding-filters" id="holding-filters">
+              <label>Type<select id="holding-type-filter"><option value="">All types</option></select></label>
+              <label>Account<select id="holding-account-filter"><option value="">All accounts</option></select></label>
+              <label>Goal<select id="holding-goal-filter"><option value="">All goals</option></select></label>
+              <label>Status<select id="holding-status-filter"><option value="active">Active</option><option value="archived">Archived</option><option value="all">All statuses</option></select></label>
+              <label>Sort by<select id="holding-sort"><option value="date-desc">Newest first</option><option value="date-asc">Oldest first</option><option value="name-asc">Name A–Z</option><option value="name-desc">Name Z–A</option><option value="value-desc">Highest value</option><option value="value-asc">Lowest value</option><option value="type">Type</option></select></label>
+            </div>
+            <div class="holding-table-wrap" id="holding-table-wrap">
+              <table class="holding-table">
+                <thead><tr><th>Name</th><th>Type</th><th>Account</th><th>Goal</th><th>Start date</th><th>Value</th><th>Actions</th></tr></thead>
+                <tbody id="holdings-rows"></tbody>
+              </table>
+            </div>
+            <p class="holding-no-results" id="holdings-no-results" hidden>No holdings match these filters.</p>
             <div class="empty-state page-empty" id="holdings-empty"><span class="empty-illustration invest-empty-icon">↗</span><strong>No current investments yet</strong><p>Add stocks, mutual funds, FDs, or other holdings and link them to an account.</p><button class="button button-primary" data-open-form="holding"><span class="plus">+</span> Add your first investment</button></div>
           </section>
         </section>

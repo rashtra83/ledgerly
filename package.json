@@ -11,6 +11,9 @@
     "node": ">=20"
   },
   "dependencies": {
-    "sql.js": "^1.13.0"
+    "@tesseract.js-data/eng": "^1.0.0",
+    "pdfjs-dist": "^4.10.38",
+    "sql.js": "^1.13.0",
+    "tesseract.js": "^7.0.0"
   }
 }

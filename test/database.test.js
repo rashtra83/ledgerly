@@ -3,7 +3,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const initSqlJs = require("sql.js");
 const { openDatabase } = require("../database");
+const { parseTransactionLine } = require("../credit-card-analyzer");
 
 async function withDatabase(callback) {
   const database = await openDatabase(":memory:");
@@ -13,6 +15,253 @@ async function withDatabase(callback) {
     database.close();
   }
 }
+
+test("goal-funded monthly money records spending atomically and is never copied", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Misc", target: 200000, saved: 50000 });
+    database.updateMonthlySalary("2027-01", 260000);
+    const source = database.createExtraMoney({ month: "2027-01", name: "Car repair", amount: 8000, goalId: goal.id, date: "2027-01-15" });
+    let state = database.getState("2027-01");
+    assert.equal(state.goals[0].activitySpent, 8000);
+    assert.equal(state.extraMoney[0].goalId, goal.id);
+    assert.equal(state.goalActivities[0].source, "monthly");
+    assert.throws(() => database.updateGoalActivity(state.goalActivities[0].id, { name: "Edit", amount: 1, date: "2027-01-15" }), /Monthly Sheet/);
+    database.updateExtraMoney(source.id, { name: "Repair", amount: 12000, goalId: goal.id, date: "2027-01-16" });
+    assert.throws(() => database.updateExtraMoney(source.id, { name: "Too much", amount: 60000, goalId: goal.id, date: "2027-01-16" }), /exceeds/);
+    state = database.getState("2027-01");
+    assert.equal(state.extraMoney[0].amount, 12000);
+    assert.equal(state.goals[0].activitySpent, 12000);
+    database.copyMonthData("2027-02", "2027-01");
+    assert.equal(database.getState("2027-02").extraMoney.length, 0);
+    const backup = database.getBackup();
+    database.deleteExtraMoney(source.id);
+    assert.equal(database.getState("2027-01").goals[0].activitySpent, 0);
+    database.restoreBackup(backup);
+    assert.equal(database.getState("2027-01").goals[0].activitySpent, 12000);
+    assert.equal(database.getState("2027-01").goalActivities.length, 1);
+    assert.equal(database.getState("2027-01").netWorth, 0);
+  });
+});
+
+test("goal activity tracks contributions and spending without changing net worth", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Misc 2027", target: 200000, saved: 0 });
+    const bank = database.createAccount({ name: "Bank", type: "Savings", startingBalance: 50000 });
+    const contribution = database.createGoalActivity({ goalId: goal.id, kind: "contribution", name: "January", amount: 50000, date: "2027-01-01" });
+    const spend = database.createGoalActivity({ goalId: goal.id, kind: "spend", name: "Car repair", amount: 12000, date: "2027-01-15" });
+    let state = database.getState("2027-01");
+    assert.equal(state.goals[0].activityContributed, 50000);
+    assert.equal(state.goals[0].activitySpent, 12000);
+    assert.equal(state.goalActivities.find((entry) => entry.id === spend.id).name, "Car repair");
+    assert.equal(state.accounts.find((account) => account.id === bank.id).currentBalance, 50000);
+    assert.equal(state.netWorth, 50000);
+    assert.throws(() => database.createGoalActivity({ goalId: goal.id, kind: "spend", name: "Too much", amount: 40000, date: "2027-01-16" }), /exceeds/);
+    assert.throws(() => database.deleteGoalActivity(contribution.id), /insufficient/);
+    database.updateGoalActivity(spend.id, { name: "Repair", amount: 10000, date: "2027-01-15" });
+    const backup = database.getBackup();
+    database.deleteGoalActivity(spend.id);
+    database.restoreBackup(backup);
+    state = database.getState("2027-01");
+    assert.equal(state.goals[0].activitySpent, 10000);
+    assert.equal(state.goalActivities.length, 2);
+    assert.equal(state.netWorth, 50000);
+  });
+});
+
+test("annual funding mode preserves dated contributions and spending through backup", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Misc 2027", target: 200000, saved: 10000, trackingMode: "annual_funding", fundingYear: 2027 });
+    database.createGoalActivity({ goalId: goal.id, kind: "contribution", name: "Earlier", amount: 10000, date: "2026-12-01" });
+    database.createGoalActivity({ goalId: goal.id, kind: "contribution", name: "January", amount: 50000, date: "2027-01-01" });
+    database.createGoalActivity({ goalId: goal.id, kind: "spend", name: "Repair", amount: 8000, date: "2027-01-15" });
+    const row = database.createBudgetItem({ month: "2027-02", section: "plan", label: "Misc", amount: 25000 });
+    database.setPlanLink(row.id, { kind: "goal_progress", goalId: goal.id });
+    database.completePlanLink(row.id, { amount: 25000, date: "2027-02-01" });
+    const backup = database.getBackup();
+    database.restoreBackup(backup);
+    const state = database.getState("2027-02");
+    assert.equal(state.goals[0].trackingMode, "annual_funding");
+    assert.equal(state.goals[0].fundingYear, 2027);
+    assert.equal(state.goals[0].activitySpent, 8000);
+    assert.equal(state.goalActivities.filter((entry) => entry.kind === "contribution" && entry.date.startsWith("2027")).reduce((sum, entry) => sum + entry.amount, 0), 75000);
+    assert.throws(() => database.updateGoal(goal.id, { fundingYear: 1800 }), /funding year/);
+    database.updateGoal(goal.id, { trackingMode: "balance" });
+    assert.equal(database.getState("2027-02").goals[0].fundingYear, null);
+  });
+});
+
+test("linked plan contributions appear in goal history and cannot be undone after being spent", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Misc", target: 200000 });
+    const row = database.createBudgetItem({ month: "2027-01", section: "plan", label: "Misc savings", amount: 50000 });
+    database.setPlanLink(row.id, { kind: "goal_progress", goalId: goal.id });
+    database.completePlanLink(row.id, { amount: 50000, date: "2027-01-01" });
+    database.createGoalActivity({ goalId: goal.id, kind: "spend", name: "Repair", amount: 12000, date: "2027-01-02" });
+    assert.equal(database.getState("2027-01").goalActivities.find((entry) => entry.source === "plan").amount, 50000);
+    assert.throws(() => database.reopenPlanLink(row.id), /spent/);
+    assert.equal(database.getState("2027-01").goals[0].planProgress, 50000);
+  });
+});
+
+test("editing completed plan amounts updates goal and investment contributions atomically", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Misc", target: 200000 });
+    const goalRow = database.createBudgetItem({ month: "2027-01", section: "plan", label: "Misc", amount: 10000 });
+    const investmentRow = database.createBudgetItem({ month: "2027-01", section: "plan", label: "FD", amount: 20000 });
+    database.setPlanLink(goalRow.id, { kind: "goal_progress", goalId: goal.id });
+    database.setPlanLink(investmentRow.id, { kind: "new_holding", name: "FD", type: "Fixed deposit", goalId: goal.id });
+    database.completePlanLink(goalRow.id, { amount: 10000, date: "2027-01-01" });
+    database.completePlanLink(investmentRow.id, { amount: 20000, date: "2027-01-01" });
+    database.updateBudgetItems({ items: [
+      { id: goalRow.id, label: "Misc", amount: 15000, completed: true },
+      { id: investmentRow.id, label: "FD", amount: 25000, completed: true },
+    ] });
+    let state = database.getState("2027-01");
+    assert.equal(state.goals[0].planProgress, 15000);
+    assert.equal(state.goals[0].investmentValue, 25000);
+    assert.equal(state.holdings[0].currentValue, 25000);
+    assert.throws(() => database.updateBudgetItems({ items: [
+      { id: goalRow.id, label: "Misc", amount: 18000, completed: true },
+      { id: investmentRow.id, label: "FD", amount: 0, completed: true },
+    ] }), /Reopen/);
+    state = database.getState("2027-01");
+    assert.equal(state.goals[0].planProgress, 15000);
+    database.reopenPlanLink(investmentRow.id);
+    assert.equal(database.getState("2027-01").holdings.length, 0);
+  });
+});
+
+test("previously mismatched plan contributions can be synced", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Misc", target: 100000 });
+    const row = database.createBudgetItem({ month: "2027-01", section: "plan", label: "Misc", amount: 10000 });
+    database.setPlanLink(row.id, { kind: "goal_progress", goalId: goal.id });
+    database.completePlanLink(row.id, { amount: 10000, date: "2027-01-01" });
+    database.mutate(() => database.run("UPDATE budget_items SET amount_minor = ? WHERE id = ?", [1500000, row.id]));
+    assert.equal(database.syncPlanAmounts("2027-01").updated, 1);
+    assert.equal(database.getState("2027-01").goals[0].planProgress, 15000);
+    assert.equal(database.syncPlanAmounts("2027-01").updated, 0);
+  });
+});
+
+test("additional monthly money is separate from net worth and survives copy and restore", async () => {
+  await withDatabase((database) => {
+    database.updateMonthlySalary("2027-01", 260000);
+    const entry = database.createExtraMoney({ month: "2027-01", name: "Borrowed from savings", amount: 20000 });
+    database.updateExtraMoney(entry.id, { name: "Savings withdrawal", amount: 25000 });
+    let state = database.getState("2027-01");
+    assert.equal(state.salaryReceived + state.extraMoney[0].amount, 285000);
+    assert.equal(state.netWorth, 0);
+    database.copyMonthData("2027-02", "2027-01");
+    assert.equal(database.getState("2027-02").extraMoney[0].amount, 25000);
+    const backup = database.getBackup();
+    database.deleteExtraMoney(entry.id);
+    assert.equal(database.getState("2027-01").extraMoney.length, 0);
+    database.restoreBackup(backup);
+    state = database.getState("2027-01");
+    assert.equal(state.extraMoney[0].name, "Savings withdrawal");
+    assert.equal(state.extraMoney[0].amount, 25000);
+    assert.throws(() => database.createExtraMoney({ month: "2027-01", name: "Invalid", amount: -1 }));
+  });
+});
+
+test("linked plan actions roll back together on completion and undo failures", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Car loan", target: 200000, saved: 0 });
+    const row = database.createBudgetItem({ month: "2027-01", section: "plan", label: "Car loan", amount: 50000 });
+    database.setPlanLink(row.id, { kind: "new_holding", name: "Car FD", type: "Fixed deposit", goalId: goal.id });
+    const run = database.run.bind(database);
+    const failOn = (fragment) => {
+      database.run = (sql, parameters) => {
+        if (sql.includes(fragment)) throw new Error("Simulated failure");
+        return run(sql, parameters);
+      };
+    };
+    try {
+      failOn("INSERT INTO plan_completions");
+      assert.throws(() => database.completePlanLink(row.id, { amount: 50000, date: "2027-01-01" }), /Simulated failure/);
+      database.run = run;
+      let state = database.getState("2027-01");
+      assert.equal(state.holdings.length, 0);
+      assert.equal(state.planCompletions.length, 0);
+      assert.equal(state.budgetItems.find((item) => item.id === row.id).completed, false);
+
+      database.completePlanLink(row.id, { amount: 50000, date: "2027-01-01" });
+      assert.throws(() => database.completePlanLink(row.id, { amount: 50000, date: "2027-01-01" }), /already completed/);
+      failOn("UPDATE budget_items SET completed = 0");
+      assert.throws(() => database.reopenPlanLink(row.id), /Simulated failure/);
+      database.run = run;
+      state = database.getState("2027-01");
+      assert.equal(state.holdings.length, 1);
+      assert.equal(state.holdings[0].currentValue, 50000);
+      assert.equal(state.planCompletions.length, 1);
+      assert.equal(state.budgetItems.find((item) => item.id === row.id).completed, true);
+
+      database.reopenPlanLink(row.id);
+      state = database.getState("2027-01");
+      assert.equal(state.holdings.length, 0);
+      assert.equal(state.planCompletions.length, 0);
+      assert.equal(state.budgetItems.find((item) => item.id === row.id).completed, false);
+      assert.equal(database.readOne("PRAGMA foreign_keys").foreign_keys, 1);
+    } finally {
+      database.run = run;
+    }
+  });
+});
+
+test("goal progress and existing investment contributions reverse without duplication", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Car loan", target: 200000, saved: 0 });
+    const row = database.createBudgetItem({ month: "2027-01", section: "plan", label: "Car loan", amount: 50000 });
+    database.setPlanLink(row.id, { kind: "goal_progress", goalId: goal.id });
+    const worth = database.getState("2027-01").netWorth;
+    database.completePlanLink(row.id, { amount: 50000, date: "2027-01-01" });
+    let state = database.getState("2027-01");
+    assert.equal(state.goals[0].planProgress, 50000);
+    assert.equal(state.netWorth, worth);
+    assert.equal(state.holdings.length, 0);
+    database.reopenPlanLink(row.id);
+    assert.equal(database.getState("2027-01").goals[0].planProgress, 0);
+
+    const holding = database.createHolding({ name: "FD", type: "Fixed deposit", currentValue: 10000 });
+    database.setPlanLink(row.id, { kind: "existing_holding", holdingId: holding.id });
+    database.completePlanLink(row.id, { amount: 50000, date: "2027-01-01" });
+    database.reopenPlanLink(row.id);
+    state = database.getState("2027-01");
+    assert.equal(state.holdings.find((item) => item.id === holding.id).currentValue, 10000);
+  });
+});
+
+test("failed persistence restores the previous database state", async () => {
+  await withDatabase((database) => {
+    const row = database.createBudgetItem({ month: "2027-01", section: "plan", label: "FD", amount: 50000 });
+    database.setPlanLink(row.id, { kind: "new_holding", name: "FD", type: "Fixed deposit" });
+    const persist = database.persist;
+    database.persist = () => { throw new Error("Disk write failed"); };
+    try {
+      assert.throws(() => database.completePlanLink(row.id, { amount: 50000, date: "2027-01-01" }), /Disk write failed/);
+      const state = database.getState("2027-01");
+      assert.equal(state.holdings.length, 0);
+      assert.equal(state.planCompletions.length, 0);
+      assert.equal(state.budgetItems.find((item) => item.id === row.id).completed, false);
+    } finally {
+      database.persist = persist;
+    }
+  });
+});
+
+test("statement row parsing recognizes day-first dates, refunds, and conservative categories", () => {
+  const purchase = parseTransactionLine("01/12/2026 AMAZON PRIME 1,299.00 Dr");
+  assert.equal(purchase.date, "2026-12-01");
+  assert.equal(purchase.amount, 1299);
+  assert.equal(purchase.category, "Shopping");
+
+  const refund = parseTransactionLine("02-Dec-2026 ZOMATO ORDER 450.00 CR");
+  assert.equal(refund.date, "2026-12-02");
+  assert.equal(refund.amount, -450);
+  assert.equal(refund.category, "Food & dining");
+  assert.equal(parseTransactionLine("TOTAL AMOUNT DUE 45,000.00"), null);
+});
 
 test("profile is editable and retains the configured currency", async () => {
   await withDatabase((database) => {
@@ -71,7 +320,7 @@ test("current investment holdings link to accounts, count toward net worth, and 
     database.updateHolding(holding.id, { currentValue: 30000 });
     assert.equal(database.getState("2026-12").netWorth, 40500);
     const backup = database.getBackup();
-    assert.equal(backup.version, 10);
+    assert.equal(backup.version, 20);
     assert.equal(backup.holdings[0].accountId, broker.id);
     assert.equal(backup.holdings[0].investmentDate, "2022-05-15");
     database.restoreBackup(backup);
@@ -130,6 +379,135 @@ test("investment holdings contribute to linked goal progress and unlink safely",
     database.deleteGoal(goal.id);
     assert.equal(database.getState("2026-12").holdings.find((holding) => holding.id === second.id).goalId, null);
   });
+});
+
+test("card statement analyses persist, learn merchant corrections, and survive backup restore", async () => {
+  await withDatabase((database) => {
+    const first = database.saveCardStatement({
+      issuer: "HDFC Bank",
+      fingerprint: "a".repeat(64),
+      transactions: [
+        { date: "2026-12-01", description: "AMAZON PAY 12345", merchantName: "AMAZON PAY 12345", amount: 1200, category: "Shopping" },
+        { date: "2026-12-02", description: "ZOMATO ORDER", merchantName: "ZOMATO ORDER", amount: -200, category: "Food & dining" },
+      ],
+    });
+    assert.equal(first.transactionCount, 2);
+    assert.equal(first.purchases, 1200);
+    assert.equal(first.refunds, 200);
+    assert.equal(first.netSpend, 1000);
+    assert.equal(first.activityStart, "2026-12-01");
+    assert.equal(first.activityEnd, "2026-12-02");
+    assert.equal(first.transactions[0].confirmed, false);
+
+    database.updateCardStatementTransaction(first.transactions[0].id, {
+      merchantName: "Amazon groceries",
+      category: "Food & dining",
+    });
+    const second = database.saveCardStatement({
+      issuer: "SBI Card",
+      cardLabel: "SBI Cashback",
+      source: "screenshots",
+      fingerprint: "b".repeat(64),
+      transactions: [
+        { date: "2027-01-01", description: "AMAZON PAY 67890", merchantName: "AMAZON PAY 67890", amount: 500, category: "Shopping" },
+      ],
+    });
+    assert.equal(second.cardLabel, "SBI Cashback");
+    assert.equal(second.source, "screenshots");
+    assert.equal(second.transactions[0].merchantName, "Amazon groceries");
+    assert.equal(second.transactions[0].category, "Food & dining");
+    assert.equal(second.transactions[0].confirmed, true);
+
+    const backup = database.getBackup();
+    assert.equal(backup.cardStatements.length, 2);
+    assert.equal(backup.merchantCategoryRules.length, 1);
+    database.restoreBackup(backup);
+    assert.equal(database.listCardStatements().length, 2);
+    const restoredSecond = database.listCardStatements().find((statement) => statement.id === second.id);
+    assert.equal(restoredSecond.cardLabel, "SBI Cashback");
+    assert.equal(restoredSecond.source, "screenshots");
+    assert.equal(restoredSecond.transactions[0].category, "Food & dining");
+    assert.throws(() => database.saveCardStatement({
+      issuer: "HDFC Bank", fingerprint: "a".repeat(64),
+      transactions: [{ date: "2026-12-01", description: "Duplicate", amount: 1, category: "Other" }],
+    }), /already been analyzed/);
+    database.deleteCardStatement(first.id);
+    assert.equal(database.listCardStatements().length, 1);
+    assert.equal(database.getMerchantCategoryRules().length, 1);
+
+    const numberOnlyMerchants = database.saveCardStatement({
+      issuer: "HDFC Bank",
+      fingerprint: "c".repeat(64),
+      transactions: [
+        { date: "2027-01-02", description: "12345", merchantName: "12345", amount: 10, category: "Other" },
+        { date: "2027-01-03", description: "67890", merchantName: "67890", amount: 20, category: "Other" },
+      ],
+    });
+    database.updateCardStatementTransaction(numberOnlyMerchants.transactions[0].id, {
+      merchantName: "First reference",
+      category: "Home",
+    });
+    const numberOnlyRows = database.listCardStatements().find((statement) => statement.id === numberOnlyMerchants.id).transactions;
+    assert.equal(numberOnlyRows.find((transaction) => transaction.description === "67890").merchantName, "67890");
+    assert.equal(numberOnlyRows.find((transaction) => transaction.description === "67890").confirmed, false);
+  });
+});
+
+test("screenshot-import migration preserves existing PDF statements", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ledgerly-v12-"));
+  const databasePath = path.join(directory, "ledgerly.sqlite");
+  const SQL = await initSqlJs();
+  const legacy = new SQL.Database();
+  try {
+    for (let version = 1; version <= 12; version += 1) {
+      const file = `${String(version).padStart(3, "0")}_${[
+        "initial",
+        "monthly_checklist",
+        "monthly_salary",
+        "signed_plan_amounts",
+        "monthly_savings_targets",
+        "account_purposes",
+        "investment_holdings",
+        "holding_goal_links",
+        "holding_investment_date",
+        "savings_target_defaults",
+        "manual_savings_target_progress",
+        "credit_card_analyzer",
+      ][version - 1]}.sql`;
+      legacy.run("BEGIN");
+      legacy.run(fs.readFileSync(path.join(__dirname, "..", "migrations", file), "utf8"));
+      legacy.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, CURRENT_TIMESTAMP)", [version]);
+      legacy.run(`PRAGMA user_version = ${version}`);
+      legacy.run("COMMIT");
+    }
+    legacy.run(
+      `INSERT INTO credit_card_statements
+       (id, issuer, activity_start, activity_end, fingerprint, created_at)
+       VALUES ('legacy-statement', 'HDFC Bank', '2026-12-01', '2026-12-01', ?, CURRENT_TIMESTAMP)`,
+      ["a".repeat(64)],
+    );
+    legacy.run(
+      `INSERT INTO credit_card_statement_transactions
+       (id, statement_id, transaction_date, description, merchant_key, merchant_name, amount_minor, category)
+       VALUES ('legacy-transaction', 'legacy-statement', '2026-12-01', 'AMAZON PRIME', 'AMAZON PRIME', 'AMAZON PRIME', 99900, 'Shopping')`,
+    );
+    fs.writeFileSync(databasePath, Buffer.from(legacy.export()));
+  } finally {
+    legacy.close();
+  }
+
+  const database = await openDatabase(databasePath);
+  try {
+    const [statement] = database.listCardStatements();
+    assert.equal(statement.issuer, "HDFC Bank");
+    assert.equal(statement.cardLabel, "HDFC Bank");
+    assert.equal(statement.source, "pdf");
+    assert.equal(statement.transactions[0].description, "AMAZON PRIME");
+  } finally {
+    database.close();
+    fs.unlinkSync(databasePath);
+    fs.rmdirSync(directory);
+  }
 });
 
 test("monthly rows store one amount and completion status, and copy selected months without done flags", async () => {
@@ -276,7 +654,7 @@ test("monthly savings progress comes from linked transfers and survives backup r
     }), /Only transfers/);
 
     const backup = database.getBackup();
-    assert.equal(backup.version, 10);
+    assert.equal(backup.version, 20);
     assert.equal(backup.savingsTargetDefaults.length, 5);
     database.restoreBackup(backup);
     const restored = database.getState("2027-01");

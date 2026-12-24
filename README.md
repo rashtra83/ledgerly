@@ -51,9 +51,11 @@ These screenshots use fictional demo data and do not show personal finance recor
 
 ## Net worth
 
-Net Worth keeps one headline total: current account assets and investment holdings minus credit-card debt. Its breakdown groups balances into spending/general cash, annual reserves, investments, other assets, and card debt. Set an account's purpose to distinguish monthly spending money from an earmarked annual reserve. Current holdings (stocks, mutual funds, FDs, gold, ESPP, or other) have manually maintained values, optional investment start dates, and can be linked to an account and a savings goal. Linked holdings count toward the goal's progress as well as net worth, and each goal lists its linked holdings and current values. Keep a linked goal's saved amount exclusive of its linked investments and an Investment account's balance to uninvested cash only. The Net Worth page also summarizes savings goals and monthly activity; salary received remains on the Monthly sheet.
+Net Worth keeps one headline total: current account assets and investment holdings minus credit-card debt. Its breakdown groups balances into spending/general cash, annual reserves, investments, other assets, and card debt. Set an account's purpose to distinguish monthly spending money from an earmarked annual reserve. Current holdings have manually maintained values and can be linked to an account and a savings goal. Choose **Savings** for money set aside in a savings or checking account. Its value is included in that account's balance and counts toward its linked goal. Exclude these entries from the account's starting balance and recorded transactions to avoid counting them twice. Other investment types count separately toward net worth. Keep a linked goal's saved amount exclusive of its linked holdings and an Investment account's balance to uninvested cash only. The Net Worth page also summarizes savings goals and monthly activity. The asset breakdown remains visible. The net worth trend chart has been removed.
 
 The monthly savings plan is separate from spending allocations. Add a target for each month, then link transfers to that target when recording them. Progress is calculated from those transfers; transfers between accounts do not count as spending or change net worth by themselves. Copying a month also copies its savings targets, but not linked contributions.
+
+Archiving a savings goal also archives its linked holdings. Archived holdings are excluded from net worth and account totals and remain visible under Archived holdings in Investments. Restoring the goal reactivates those holdings. Goals with linked holdings must be restored before deletion to prevent their values from reappearing in net worth unexpectedly.
 
 ## Data and privacy
 
@@ -67,7 +69,24 @@ The monthly savings plan is separate from spending allocations. Add a target for
 
 ## Monthly sheet
 
-The sheet tracks salary received, spending allocations, credit cards, and separate monthly savings targets. Savings targets appear below Plan allocations and Credit cards. **Add row** and **Add target** insert an editable draft directly into the section; save or cancel it there without opening a dialog. Existing rows save automatically as you edit them. Each section has a **Clear rows** action that removes only that section’s rows for the selected month after confirmation. Clearing savings targets also removes manual saved amounts and unlinks any transfers; the default template is retained. Load the saved defaults into a month or edit the defaults for future loads; loading adds only targets whose names are not already present and leaves existing amounts unchanged. The initial defaults are FD, MF, Gold, ESPP Contri, and Uber stocks Investments, using the January 2027 targets. Each monthly target has an optional “Amount saved so far” value; when entered, it is the total and replaces transfer-based progress. Leave it blank to use linked transfers instead. Use **Add my cards** to add zero-amount rows for HDFC Diners Black, HDFC Swiggy, SBI Cashback, and ICICI Sapphire; existing rows and amounts are preserved. Its remaining amount is calculated as salary received minus sheet spending rows, and can be negative when allocations exceed salary. Plan rows support negative adjustments or carryovers; credit-card amounts remain nonnegative. Salary changes save automatically. Completed rows are visibly marked. Use the month/year selector and navigation arrows to move between sheets; non-current months are stored in the URL as `?month=YYYY-MM` so reloading or bookmarking keeps the same month. When `month` is absent, the app uses the current month. Add rows manually or select any saved month to copy its labels, amounts, and savings targets; copied spending rows start unchecked, and target progress starts at zero. A salary already entered for the target month is preserved; otherwise, the source month's salary is copied. Copying is available only when the target month has no spending rows or savings targets. Personal-expense rows from earlier versions are hidden rather than deleted, and remain in backups. Sheet amounts stay separate from transaction records.
+The Monthly sheet tracks salary, additional money, Plan allocations, and credit card amounts. Total available is salary plus additional money. Remaining money is total available minus Plan allocations and can be negative.
+
+- Use **Add source** under Additional money for funds such as previous savings. The panel shows the total and each source. These entries do not change net worth.
+- Choose **From a goal** to record spending from a goal. Give the source a purpose and date. The goal’s available balance decreases and its activity history records the spending.
+- Classify Plan rows as Needs, Wants, or Savings / investments to populate the allocation chart. Remaining money is shown separately.
+- Set an action on a Plan row to record a contribution to a goal or an investment when marked done. Reopening a linked row reverses its recorded contribution. Account balances are not automatically adjusted.
+- Use the month selector to move between months. Copying a saved month carries over eligible rows and additional sources. Goal-funded spending is not copied, and copied Plan rows start unchecked.
+- Monthly spending tracks entries such as rent and household help separately. These entries do not deduct from net worth. Use **Copy** to reuse entries from another month.
+
+## Savings goals and investments
+
+A goal can track **Available savings balance** or **Annual funding**. Annual funding counts recorded contributions dated in the selected year, including linked Monthly sheet contributions. Spending reduces the available balance while annual funding progress stays unchanged. Opening savings and current holding values are excluded from annual funding. Existing goals default to balance tracking until edited.
+
+For a recurring spending fund, create or edit a goal with an annual target and funding year. Record contributions through the goal or linked Plan rows. Record spending through goal activity or a goal-funded Additional money source. The goal history shows contributions and spending.
+
+Investments can be linked to an account and a goal. Use the investment list filters and sorting to find holdings. Archiving a goal archives its linked holdings and excludes them from net worth. Restoring the goal reactivates them.
+
+The Card analyzer has been removed. Previously saved statement records remain in backups for compatibility.
 
 ## Existing browser data
 
@@ -80,20 +99,5 @@ Run the database and HTTP API regression tests:
 ```bash
 npm test
 ```
-
-## GitHub
-
-The repository contains app code, schema migrations, tests, and setup instructions only. Create an empty GitHub repository and push the source:
-
-```bash
-git add .gitignore README.md app.js database.js index.html migrations package-lock.json package.json server.js styles.css test docs/screenshots
-git status --short
-git diff --cached --name-only
-git commit -m "Add Ledgerly personal finance app"
-git remote add origin https://github.com/YOUR-USERNAME/YOUR-REPOSITORY.git
-git push -u origin main
-```
-
-Do not remove `data/` from `.gitignore` or commit a database/backup. GitHub Pages cannot host this app as-is: it needs the local Node server to access SQLite. If you later want remote hosting or multiple-device access, that requires a separately designed secure backend and authentication.
 
 Ledgerly is a personal record-keeping tool, not financial, tax, or investment advice.

@@ -2,7 +2,6 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const { openDatabase, fail, month } = require("./database");
-
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT || 8000);
 const ROOT = __dirname;
@@ -15,7 +14,6 @@ const STATIC_FILES = new Map([
 ]);
 const APP_ROUTES = new Set(["/accounts", "/monthly", "/spending", "/goals", "/investments", "/profile"]);
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
-
 function sendJson(response, statusCode, value) {
   const body = JSON.stringify(value);
   response.writeHead(statusCode, {
@@ -27,7 +25,7 @@ function sendJson(response, statusCode, value) {
   response.end(body);
 }
 
-function readJson(request) {
+function readJson(request, maxBodyBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     if (!request.headers["content-type"]?.toLowerCase().startsWith("application/json")) {
       reject(Object.assign(new Error("Send request data as application/json."), { statusCode: 415 }));
@@ -39,7 +37,7 @@ function readJson(request) {
     request.on("data", (chunk) => {
       if (tooLarge) return;
       body += chunk;
-      if (Buffer.byteLength(body) > MAX_BODY_BYTES) {
+      if (Buffer.byteLength(body) > maxBodyBytes) {
         tooLarge = true;
         reject(Object.assign(new Error("Request body is too large."), { statusCode: 413 }));
       }
@@ -103,7 +101,6 @@ async function handleApi(request, response, url, database) {
   if (method === "PUT" && pathname === "/api/savings-target-defaults") {
     return sendJson(response, 200, { items: database.updateSavingsTargetDefaults(await readJson(request)) });
   }
-
   const resources = {
     accounts: { create: "createAccount", update: "updateAccount", remove: "deleteAccount" },
     goals: { create: "createGoal", update: "updateGoal", remove: "deleteGoal" },
@@ -111,6 +108,9 @@ async function handleApi(request, response, url, database) {
     holdings: { create: "createHolding", update: "updateHolding", remove: "deleteHolding" },
     transactions: { create: "createTransaction", update: "updateTransaction", remove: "deleteTransaction" },
     "savings-targets": { create: "createSavingsTarget", update: "updateSavingsTarget", remove: "deleteSavingsTarget" },
+    "monthly-spending": { create: "createMonthlySpending", update: "updateMonthlySpending", remove: "deleteMonthlySpending" },
+    "monthly-extra-money": { create: "createExtraMoney", update: "updateExtraMoney", remove: "deleteExtraMoney" },
+    "goal-activities": { create: "createGoalActivity", update: "updateGoalActivity", remove: "deleteGoalActivity" },
   };
   for (const [resource, actions] of Object.entries(resources)) {
     if (method === "POST" && pathname === `/api/${resource}`) {
@@ -132,6 +132,19 @@ async function handleApi(request, response, url, database) {
     return sendJson(response, 200, database.updateBudgetItems(await readJson(request)));
   }
   const itemRecord = matchPath(pathname, /^\/api\/budget-items\/([^/]+)$/);
+  const planLink = matchPath(pathname, /^\/api\/budget-items\/([^/]+)\/link$/);
+  if (planLink && method === "PUT") {
+    const body = await readJson(request);
+    return sendJson(response, 200, database.setPlanLink(planLink[0], body.link ?? null, { replaceLegacy: body.replaceLegacy === true }));
+  }
+  const planComplete = matchPath(pathname, /^\/api\/budget-items\/([^/]+)\/complete$/);
+  if (planComplete && method === "POST") {
+    return sendJson(response, 201, database.completePlanLink(planComplete[0], await readJson(request)));
+  }
+  const planReopen = matchPath(pathname, /^\/api\/budget-items\/([^/]+)\/reopen$/);
+  if (planReopen && method === "POST") {
+    return sendJson(response, 200, database.reopenPlanLink(planReopen[0]));
+  }
   if (itemRecord && method === "PUT") {
     return sendJson(response, 200, database.updateBudgetItem(itemRecord[0], await readJson(request)));
   }
@@ -140,6 +153,8 @@ async function handleApi(request, response, url, database) {
     return sendJson(response, 200, { deleted: true });
   }
   const salaryMonth = matchPath(pathname, /^\/api\/months\/(\d{4}-\d{2})\/salary$/);
+  const syncPlan = matchPath(pathname, /^\/api\/months\/(\d{4}-\d{2})\/sync-plan-amounts$/);
+  if (syncPlan && method === "POST") return sendJson(response, 200, database.syncPlanAmounts(syncPlan[0]));
   if (salaryMonth && method === "PUT") {
     month(salaryMonth[0]);
     const body = await readJson(request);
@@ -150,6 +165,12 @@ async function handleApi(request, response, url, database) {
     month(copyMonth[0]);
     const body = await readJson(request);
     return sendJson(response, 201, database.copyMonthData(copyMonth[0], body.sourceMonth));
+  }
+  const copySpendingMonth = matchPath(pathname, /^\/api\/months\/(\d{4}-\d{2})\/copy-spending$/);
+  if (copySpendingMonth && method === "POST") {
+    month(copySpendingMonth[0]);
+    const body = await readJson(request);
+    return sendJson(response, 201, database.copyMonthlySpending(copySpendingMonth[0], body.sourceMonth));
   }
   const loadSavingsDefaults = matchPath(pathname, /^\/api\/months\/(\d{4}-\d{2})\/load-savings-target-defaults$/);
   if (loadSavingsDefaults && method === "POST") {
@@ -189,6 +210,11 @@ function createFinanceServer(database) {
         return;
       }
       const pathname = decodeURIComponent(url.pathname).replace(/\/+$/, "") || "/";
+      if (pathname === "/card-analyzer") {
+        response.writeHead(302, { Location: "/spending" + url.search });
+        response.end();
+        return;
+      }
       const file = STATIC_FILES.get(pathname) || (APP_ROUTES.has(pathname) ? STATIC_FILES.get("/") : null);
       if (!file) {
         response.writeHead(404);
