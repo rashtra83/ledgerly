@@ -16,6 +16,110 @@ async function withDatabase(callback) {
   }
 }
 
+test("retirement totals include designated accounts and active linked holdings once", async () => {
+  await withDatabase((database) => {
+    const bank = database.createAccount({ name: "Retirement bank", type: "Savings", startingBalance: 1000, isRetirementAccount: true });
+    const other = database.createAccount({ name: "Everyday", type: "Savings", startingBalance: 400 });
+    const goal = database.createGoal({ name: "Archived goal", target: 1000 });
+    database.createHolding({ name: "Cash set aside", type: "Savings", accountId: bank.id, currentValue: 200 });
+    database.createHolding({ name: "EPF", type: "EPF", accountId: bank.id, currentValue: 300 });
+    database.createHolding({ name: "Archived FD", type: "Fixed deposit", accountId: bank.id, goalId: goal.id, currentValue: 500 });
+    database.updateGoal(goal.id, { archived: true });
+    database.createHolding({ name: "Other fund", type: "Mutual funds", accountId: other.id, currentValue: 700 });
+    let state = database.getState("2027-01");
+    assert.equal(state.retirement.total, 1500);
+    assert.equal(state.retirement.accounts.length, 1);
+    assert.equal(state.retirement.byType.reduce((sum, entry) => sum + entry.amount, 0), 1500);
+    assert.equal(state.netWorth, 2600);
+    assert.throws(() => database.createAccount({ name: "Card", type: "Credit card", isRetirementAccount: true }), /Credit cards/);
+    const backup = database.getBackup();
+    database.updateAccount(bank.id, { isRetirementAccount: false });
+    assert.equal(database.getState("2027-01").retirement.total, 0);
+    database.restoreBackup(backup);
+    state = database.getState("2027-01");
+    assert.equal(state.retirement.total, 1500);
+    assert.equal(state.accounts.find((account) => account.id === bank.id).isRetirementAccount, true);
+  });
+});
+
+test("EPF holdings save and the type migration preserves linked plan completions", async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ledgerly-epf-"));
+  const file = path.join(directory, "test.sqlite");
+  let database;
+  try {
+    database = await openDatabase(file);
+    const row = database.createBudgetItem({ month: "2027-01", section: "plan", label: "FD", amount: 1000 });
+    database.setPlanLink(row.id, { kind: "new_holding", name: "FD", type: "Fixed deposit" });
+    database.completePlanLink(row.id, { amount: 1000, date: "2027-01-01" });
+    const holdingId = database.getState("2027-01").planCompletions[0].holdingId;
+    database.mutate(() => database.db.run(fs.readFileSync(path.join(__dirname, "../migrations/026_epf_holdings.sql"), "utf8")));
+    database.close();
+    database = await openDatabase(file);
+    const state = database.getState("2027-01");
+    assert.equal(state.planCompletions[0].holdingId, holdingId);
+    assert.equal(state.holdings[0].id, holdingId);
+    const epf = database.createHolding({ name: "EPF savings", type: "EPF", currentValue: 5000 });
+    assert.equal(epf.type, "EPF");
+  } finally {
+    database?.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("emergency savings settings link existing goals and round-trip through backups", async () => {
+  await withDatabase((database) => {
+    const goal = database.createGoal({ name: "Emergency", target: 300000, saved: 105000 });
+    assert.equal(database.getEmergencySavings().targetMonths, 6);
+    const settings = { goalIds: [goal.id], expenseSource: "plan_needs", monthlyExpenses: 45000, targetMonths: 8 };
+    database.updateEmergencySavings(settings);
+    assert.deepEqual(database.getState("2027-01").emergencySavings, settings);
+    assert.throws(() => database.updateEmergencySavings({ ...settings, targetMonths: 0 }), /Coverage target/);
+    assert.throws(() => database.updateEmergencySavings({ ...settings, goalIds: ["missing"] }), /not found/);
+    assert.deepEqual(database.getEmergencySavings(), settings);
+    const backup = database.getBackup();
+    database.updateEmergencySavings({ goalIds: [], expenseSource: "manual", monthlyExpenses: 0, targetMonths: 6 });
+    database.restoreBackup(backup);
+    assert.deepEqual(database.getEmergencySavings(), settings);
+    assert.equal(database.getState("2027-01").netWorth, 0);
+    delete backup.emergencySavings;
+    database.restoreBackup(backup);
+    assert.deepEqual(database.getEmergencySavings().goalIds, []);
+  });
+});
+
+test("emergency needs baseline uses the current month independently of the selected month", async () => {
+  await withDatabase((database) => {
+    const today = new Date();
+    const current = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+    const other = current === "2027-01" ? "2027-02" : "2027-01";
+    database.createBudgetItem({ month: current, section: "plan", label: "Rent", amount: 15000, allocationType: "needs" });
+    database.createBudgetItem({ month: current, section: "plan", label: "Trip", amount: 5000, allocationType: "wants" });
+    database.createBudgetItem({ month: other, section: "plan", label: "Rent", amount: 9000, allocationType: "needs" });
+    assert.deepEqual(database.getState(other).emergencyPlanBaseline, { month: current, amount: 15000 });
+  });
+});
+
+test("goal priorities persist through reorder and backup without changing archived goals", async () => {
+  await withDatabase((database) => {
+    const first = database.createGoal({ name: "Home", target: 100000 });
+    const second = database.createGoal({ name: "Trip", target: 50000 });
+    const archived = database.createGoal({ name: "Old", target: 10000 });
+    database.updateGoal(archived.id, { archived: true });
+    database.reorderGoals([second.id, first.id]);
+    const order = () => database.getState("2027-01").goals.filter((goal) => !goal.archivedAt).map((goal) => goal.id);
+    assert.deepEqual(order(), [second.id, first.id]);
+    assert.throws(() => database.reorderGoals([first.id, first.id]), /changed/);
+    assert.throws(() => database.reorderGoals([first.id, archived.id]), /changed/);
+    assert.deepEqual(order(), [second.id, first.id]);
+    const backup = database.getBackup();
+    database.reorderGoals([first.id, second.id]);
+    database.restoreBackup(backup);
+    assert.deepEqual(order(), [second.id, first.id]);
+    const added = database.createGoal({ name: "New", target: 1000 });
+    assert.deepEqual(order(), [second.id, first.id, added.id]);
+  });
+});
+
 test("goal-funded monthly money records spending atomically and is never copied", async () => {
   await withDatabase((database) => {
     const goal = database.createGoal({ name: "Misc", target: 200000, saved: 50000 });
@@ -320,7 +424,7 @@ test("current investment holdings link to accounts, count toward net worth, and 
     database.updateHolding(holding.id, { currentValue: 30000 });
     assert.equal(database.getState("2026-12").netWorth, 40500);
     const backup = database.getBackup();
-    assert.equal(backup.version, 20);
+    assert.equal(backup.version, 22);
     assert.equal(backup.holdings[0].accountId, broker.id);
     assert.equal(backup.holdings[0].investmentDate, "2022-05-15");
     database.restoreBackup(backup);
@@ -654,7 +758,7 @@ test("monthly savings progress comes from linked transfers and survives backup r
     }), /Only transfers/);
 
     const backup = database.getBackup();
-    assert.equal(backup.version, 20);
+    assert.equal(backup.version, 22);
     assert.equal(backup.savingsTargetDefaults.length, 5);
     database.restoreBackup(backup);
     const restored = database.getState("2027-01");

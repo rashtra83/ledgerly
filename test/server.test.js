@@ -5,6 +5,33 @@ const path = require("node:path");
 const { openDatabase } = require("../database");
 const { createFinanceServer } = require("../server");
 
+test("demo sessions use independent sample data and leave the local database unchanged", async (t) => {
+  const database = await openDatabase(":memory:");
+  const server = createFinanceServer(database);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    database.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const real = await (await fetch(`${base}/api/state?month=2027-01`)).json();
+  const started = await fetch(`${base}/api/demo-session`, { method: "POST" });
+  assert.equal(started.status, 201);
+  const { id } = await started.json();
+  const demo = `${base}/api/demo-data/${id}/api`;
+  const sample = await (await fetch(`${demo}/state?month=2027-01`)).json();
+  assert.equal(sample.profile.displayName, "Alex Morgan");
+  assert.ok(sample.accounts.length && sample.goals.length && sample.holdings.length);
+  const changed = await fetch(`${demo}/profile`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ displayName: "Demo edit", currency: "INR" }),
+  });
+  assert.equal(changed.status, 200);
+  assert.deepEqual(await (await fetch(`${base}/api/state?month=2027-01`)).json(), real);
+  await fetch(`${base}/api/demo-session/${id}`, { method: "DELETE" });
+  assert.equal((await fetch(`${demo}/state?month=2027-01`)).status, 410);
+});
+
 function statementPdf(transactionLine) {
   const stream = `BT /F1 12 Tf 50 750 Td (${transactionLine}) Tj ET`;
   const objects = [

@@ -46,6 +46,12 @@
           <a class="nav-item" href="/investments" data-page="investments">
             <span class="nav-icon">↗</span> Investments
           </a>
+          <a class="nav-item" href="/emergency-savings" data-page="emergency">
+            <span class="nav-icon">◇</span> Emergency savings
+          </a>
+          <a class="nav-item" href="/retirement" data-page="retirement">
+            <span class="nav-icon">◴</span> Retirement
+          </a>
           <a class="nav-item" href="/profile" data-page="profile">
             <span class="nav-icon">⚙</span> Profile & settings
           </a>
@@ -62,7 +68,7 @@
           <button class="profile" id="profile-link" type="button" data-page-link="profile">
             <span class="avatar" id="sidebar-avatar">R</span>
             <div class="profile-copy">
-              <strong id="sidebar-name">Rashtra</strong>
+              <strong id="sidebar-name">Ledgerly</strong>
               <span id="sidebar-currency">Personal · INR</span>
             </div>
             <span class="profile-menu" aria-hidden="true">···</span>
@@ -72,8 +78,9 @@
 
       <main class="main-content">
         <header class="topbar">
-          <div class="breadcrumb"><span id="breadcrumb-profile">Rashtra</span><span class="crumb-separator">/</span><strong id="breadcrumb-current">Net Worth</strong></div>
+          <div class="breadcrumb"><span id="breadcrumb-profile">Ledgerly</span><span class="crumb-separator">/</span><strong id="breadcrumb-current">Net Worth</strong></div>
           <div class="topbar-actions">
+            <button class="button demo-toggle" id="demo-toggle" type="button" aria-pressed="false">Show demo data</button>
             <button class="icon-button" id="export-button" title="Export backup" aria-label="Export backup">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 15V3m0 0L8 7m4-4 4 4M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
             </button>
@@ -85,6 +92,7 @@
             </button>
           </div>
         </header>
+        <div class="demo-banner" role="status">Demo mode · Sample data only. Changes here are separate from your finances.</div>
 
         <section class="page active" id="page-overview">
           <div class="page-heading">
@@ -106,7 +114,7 @@
             <article class="balance-card">
               <div class="balance-card-top">
                 <span class="card-overline">NET WORTH</span>
-                <span class="balance-symbol">↗</span>
+                <label class="retirement-toggle"><input type="checkbox" id="include-retirement" checked> Include retirement assets</label>
               </div>
               <div class="balance-amount" id="total-balance">₹0</div>
               <div class="balance-foot">
@@ -346,12 +354,43 @@
             <button class="button button-primary" data-open-form="goal"><span class="plus">+</span> Create goal</button>
           </div>
           <div class="goal-summary" id="goal-summary"></div>
-          <div class="goal-grid" id="goals-grid"></div>
+          <p class="goal-reorder-hint" id="goal-reorder-hint" hidden>Drag to change priority. Expand a goal for activity and more actions.</p>
+          <span class="sr-only" id="goal-order-status" role="status" aria-live="polite"></span>
+          <div class="goal-list" id="goals-grid"></div>
           <div class="empty-state page-empty" id="goals-empty"><span class="empty-illustration goal-empty-icon">◎</span><strong>What are you saving for?</strong><p>It could be a trip, a rainy day, or anything that matters to you.</p><button class="button button-primary" data-open-form="goal"><span class="plus">+</span> Create your first goal</button></div>
           <details class="archived-goals" id="archived-goals" hidden>
             <summary>Archived goals <span id="archived-goal-count"></span></summary>
-            <div class="goal-grid" id="archived-goals-grid"></div>
+            <div class="goal-list" id="archived-goals-grid"></div>
           </details>
+        </section>
+
+        <section class="page" id="page-emergency">
+          <div class="page-heading">
+            <div><p class="eyebrow">FINANCIAL BUFFER</p><h1>Emergency savings<span class="heading-period">.</span></h1><p class="page-subtitle">See how long your emergency savings could cover essential expenses.</p></div>
+          </div>
+          <div id="emergency-dashboard"></div>
+          <details class="panel emergency-settings" id="emergency-settings">
+            <summary>Configure emergency savings</summary>
+            <form id="emergency-form">
+              <p>Link existing savings goals. Their balances are reused without creating new holdings.</p>
+              <fieldset><legend>Emergency goals</legend><div id="emergency-goal-options" class="emergency-goal-options"></div></fieldset>
+              <div class="emergency-settings-fields">
+                <div class="field"><label for="emergency-source">Monthly expense baseline</label><select id="emergency-source" name="expenseSource"><option value="manual">Enter monthly expenses</option><option value="plan_needs">Needs from current month’s Plan</option></select></div>
+                <div class="field" id="emergency-manual-field"><label for="emergency-expenses">Monthly essential expenses</label><input id="emergency-expenses" name="monthlyExpenses" type="number" min="0" step="0.01"></div>
+                <div class="field"><label for="emergency-months">Coverage target in months</label><input id="emergency-months" name="targetMonths" type="number" min="1" max="36" step="1" required></div>
+              </div>
+              <p class="form-hint">Plan needs uses only rows classified as Needs in the current month. Review those rows for completeness before using them as your baseline.</p>
+              <button class="button button-primary" type="submit" data-inline-save>Save settings</button>
+            </form>
+          </details>
+        </section>
+
+        <section class="page" id="page-retirement">
+          <div class="page-heading">
+            <div><p class="eyebrow">LONG-TERM SAVINGS</p><h1>Retirement<span class="heading-period">.</span></h1><p class="page-subtitle">Track retirement assets across your designated accounts.</p></div>
+            <button class="button button-outline" type="button" data-page-link="accounts">Manage accounts</button>
+          </div>
+          <div id="retirement-dashboard"></div>
         </section>
 
         <section class="page" id="page-investments">

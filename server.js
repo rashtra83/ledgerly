@@ -1,7 +1,9 @@
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { openDatabase, fail, month } = require("./database");
+const { createDemoDatabase } = require("./demo-data");
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.PORT || 8000);
 const ROOT = __dirname;
@@ -12,7 +14,7 @@ const STATIC_FILES = new Map([
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
 ]);
-const APP_ROUTES = new Set(["/accounts", "/monthly", "/spending", "/goals", "/investments", "/profile"]);
+const APP_ROUTES = new Set(["/accounts", "/monthly", "/spending", "/goals", "/emergency-savings", "/retirement", "/investments", "/profile"]);
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 function sendJson(response, statusCode, value) {
   const body = JSON.stringify(value);
@@ -98,8 +100,15 @@ async function handleApi(request, response, url, database) {
     const body = await readJson(request);
     return sendJson(response, 200, { profile: database.updateProfile(body) });
   }
+  if (method === "PUT" && pathname === "/api/emergency-savings") {
+    return sendJson(response, 200, database.updateEmergencySavings(await readJson(request)));
+  }
   if (method === "PUT" && pathname === "/api/savings-target-defaults") {
     return sendJson(response, 200, { items: database.updateSavingsTargetDefaults(await readJson(request)) });
+  }
+  if (method === "PUT" && pathname === "/api/goal-order") {
+    const body = await readJson(request);
+    return sendJson(response, 200, database.reorderGoals(body.goalIds));
   }
   const resources = {
     accounts: { create: "createAccount", update: "updateAccount", remove: "deleteAccount" },
@@ -191,7 +200,15 @@ async function handleApi(request, response, url, database) {
 }
 
 function createFinanceServer(database) {
-  return http.createServer(async (request, response) => {
+  const demoSessions = new Map();
+  const closeDemo = (id) => {
+    const session = demoSessions.get(id);
+    if (!session) return;
+    clearTimeout(session.timer);
+    session.database.close();
+    demoSessions.delete(id);
+  };
+  const server = http.createServer(async (request, response) => {
     let url;
     try {
       url = new URL(request.url, `http://${HOST}`);
@@ -200,6 +217,33 @@ function createFinanceServer(database) {
           response.writeHead(405, { Allow: "GET, POST, PUT, DELETE" });
           response.end();
           return;
+        }
+        if (request.method !== "GET") {
+          const origin = request.headers.origin;
+          if ((origin && origin !== `http://${request.headers.host}`) || request.headers["sec-fetch-site"] === "cross-site") {
+            fail("Cross-origin changes are not allowed.", 403);
+          }
+        }
+        if (url.pathname === "/api/demo-session" && request.method === "POST") {
+          if (demoSessions.size >= 12) fail("Too many active demo sessions. Try again later.", 429);
+          const demoDatabase = await createDemoDatabase();
+          const id = randomUUID();
+          const timer = setTimeout(() => closeDemo(id), 2 * 60 * 60 * 1000);
+          timer.unref();
+          demoSessions.set(id, { database: demoDatabase, timer });
+          return sendJson(response, 201, { id });
+        }
+        const endDemo = matchPath(url.pathname, /^\/api\/demo-session\/([^/]+)$/);
+        if (endDemo && request.method === "DELETE") {
+          closeDemo(endDemo[0]);
+          return sendJson(response, 200, { closed: true });
+        }
+        const demoRoute = matchPath(url.pathname, /^\/api\/demo-data\/([^/]+)\/api\/(.+)$/);
+        if (demoRoute) {
+          const session = demoSessions.get(demoRoute[0]);
+          if (!session) fail("Demo session expired. Exit demo and start it again.", 410);
+          url.pathname = `/api/${demoRoute[1]}`;
+          return await handleApi(request, response, url, session.database);
         }
         await handleApi(request, response, url, database);
         return;
@@ -237,6 +281,8 @@ function createFinanceServer(database) {
       else response.destroy();
     }
   });
+  server.on("close", () => { for (const id of demoSessions.keys()) closeDemo(id); });
+  return server;
 }
 
 function acquireLock(lockPath) {

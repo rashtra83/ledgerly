@@ -2,7 +2,7 @@ const ACCOUNT_TYPES = ["Checking", "Savings", "Cash", "Credit card", "Investment
 const ACCOUNT_PURPOSES = ["General savings", "Monthly spending", "Annual reserve"];
 const CATEGORIES = ["Food & dining", "Transport", "Bills & utilities", "Shopping", "Health", "Entertainment", "Home", "Travel", "Other"];
 const MONTHLY_SPENDING_CATEGORIES = ["Housing & rent", "Household help", ...CATEGORIES];
-const HOLDING_TYPES = ["Stocks", "Mutual funds", "Fixed deposit", "Gold", "ESPP", "Savings", "Other"];
+const HOLDING_TYPES = ["Stocks", "Mutual funds", "Fixed deposit", "Gold", "ESPP", "EPF", "Savings", "Other"];
 const SECTIONS = {
   plan: { title: "Plan", rows: "budget-plan-rows", total: "budget-plan-total", empty: "budget-plan-empty" },
   credit_card: { title: "Credit cards", rows: "budget-credit_card-rows", total: "budget-credit_card-total", empty: "budget-credit_card-empty" },
@@ -18,11 +18,15 @@ const PAGE_PATHS = {
   monthly: "/monthly",
   spending: "/spending",
   goals: "/goals",
+  emergency: "/emergency-savings",
+  retirement: "/retirement",
   investments: "/investments",
   profile: "/profile",
 };
 
 const PRIVACY_STORAGE_KEY = "ledgerly-mask-financial-values";
+const DEMO_STORAGE_KEY = "ledgerly-demo-session";
+let demoSession = sessionStorage.getItem(DEMO_STORAGE_KEY);
 const CHART_COLORS = ["#397a59", "#82aa83", "#c39b58", "#7796a7", "#ac827a", "#9a91b1", "#769b91", "#b1a47b", "#7986a4"];
 const ARCHIVE_GOAL_ICON = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m5 12 4.5 4.5L19 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const RESTORE_GOAL_ICON = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12" transform="translate(0 -2)" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -33,6 +37,7 @@ let financialValuesMasked = localStorage.getItem(PRIVACY_STORAGE_KEY) === "true"
 if (financialValuesMasked) document.body.classList.add("values-masked");
 
 let state = null;
+let includeRetirement = localStorage.getItem("ledgerly-include-retirement") !== "false";
 let activeMonth = monthFromUrl();
 let pageChangeRequest = 0;
 let copySourceMonth = "";
@@ -169,6 +174,9 @@ function monthLabel(value) {
 }
 
 async function api(url, options = {}) {
+  if (demoSession && url.startsWith("/api/") && !url.startsWith("/api/demo-")) {
+    url = `/api/demo-data/${encodeURIComponent(demoSession)}${url}`;
+  }
   const response = await fetch(url, {
     ...options,
     headers: { ...(options.body ? { "Content-Type": "application/json" } : {}), ...options.headers },
@@ -180,6 +188,12 @@ async function api(url, options = {}) {
 
 async function initialize() {
   syncMonthUrl();
+  updateDemoButton();
+  if (demoSession) {
+    await refreshState();
+    activatePage(pageFromPath());
+    return;
+  }
   const migration = await api("/api/migration-status");
   if (!migration.complete) {
     let legacy = null;
@@ -200,6 +214,34 @@ async function initialize() {
   }
   await refreshState();
   activatePage(pageFromPath());
+}
+
+function updateDemoButton() {
+  const button = document.getElementById("demo-toggle");
+  button.textContent = demoSession ? "Exit demo" : "Show demo data";
+  button.setAttribute("aria-pressed", String(Boolean(demoSession)));
+  document.body.classList.toggle("demo-mode", Boolean(demoSession));
+}
+
+async function toggleDemo() {
+  const button = document.getElementById("demo-toggle");
+  button.disabled = true;
+  try {
+    await flushMonthlyChanges();
+    if (demoSession) {
+      const session = demoSession;
+      await api(`/api/demo-session/${encodeURIComponent(session)}`, { method: "DELETE" }).catch(() => {});
+      sessionStorage.removeItem(DEMO_STORAGE_KEY);
+      demoSession = null;
+    } else {
+      const result = await api("/api/demo-session", { method: "POST" });
+      sessionStorage.setItem(DEMO_STORAGE_KEY, result.id);
+    }
+    window.location.reload();
+  } catch (error) {
+    showToast(`Could not switch data: ${error.message}`);
+    button.disabled = false;
+  }
 }
 
 async function loadState(monthValue) {
@@ -373,6 +415,8 @@ function activatePage(page, { updateHistory = false } = {}) {
     monthly: "Monthly sheet",
     spending: "Monthly spending",
     goals: "Savings goals",
+    emergency: "Emergency savings",
+    retirement: "Retirement",
     investments: "Investments",
     profile: "Profile & settings",
   };
@@ -427,6 +471,41 @@ function renderAssetChart(composition) {
   document.getElementById("asset-chart").innerHTML = donutChart(items, "Assets");
 }
 
+function renderRetirement() {
+  const retirement = state.retirement;
+  if (!retirement) return;
+  const accounts = retirement.accounts;
+  const palette = CHART_COLORS;
+  function allocationPanel(title, entries) {
+    const positiveTotal = entries.reduce((sum, entry) => sum + Math.max(0, entry.amount), 0);
+    const slices = entries.map((entry, index) => ({ ...entry, color: palette[index % palette.length] }));
+    return `<section class="panel retirement-panel"><h2>${title}</h2>
+      ${positiveTotal > 0 ? `<div class="retirement-chart">
+        ${donutChart(slices, "Allocation")}
+        <div class="retirement-legend">${slices.map((entry) => `<div class="retirement-legend-row">
+          <span><i class="emergency-swatch" style="background:${entry.color}"></i>${escapeHtml(entry.label)}</span>
+          <strong>${moneyHtml(entry.amount)}</strong><small class="financial-chart-visual">${(Math.max(0, entry.amount) / positiveTotal * 100).toFixed(0)}%</small>
+        </div>`).join("")}</div></div>` : '<p class="form-hint">No positive balances to chart yet.</p>'}
+    </section>`;
+  }
+  document.getElementById("retirement-dashboard").innerHTML = `
+    <section class="retirement-overview">
+      <div class="retirement-corpus"><span class="retirement-metric-label">Retirement corpus</span><strong>${moneyHtml(retirement.total)}</strong></div>
+      <div class="retirement-count"><span class="retirement-metric-label">Designated accounts</span><strong>${accounts.length}</strong></div>
+    </section>
+    ${accounts.length ? `<div class="retirement-charts">
+      ${allocationPanel("Allocation by account", accounts.map((account) => ({ label: account.name, amount: account.total })))}
+      ${allocationPanel("Allocation by type", retirement.byType.map((entry) => ({ label: entry.type, amount: entry.amount })))}
+    </div>` : ""}
+    <section class="panel retirement-panel"><div class="panel-heading"><div><h2>Retirement accounts</h2><p>Balances and active holdings linked to designated accounts.</p></div></div>
+      ${accounts.length ? accounts.map((account) => `<div class="retirement-account">
+        <div class="retirement-account-heading"><div><strong>${escapeHtml(account.name)}</strong><small>${escapeHtml(account.type)}</small></div><strong>${moneyHtml(account.total)}</strong></div>
+        ${account.holdings.map((holding) => `<div class="retirement-legend-row"><span>${escapeHtml(holding.name)} · ${escapeHtml(holding.type)}</span><strong>${moneyHtml(holding.currentValue)}</strong></div>`).join("")}
+      </div>`).join("") : '<p class="form-hint">Edit an account and enable “Retirement account” to include it here.</p>'}
+    </section>
+    <p class="form-hint">Each designated account includes its balance and linked active holdings once. Unlinked holdings are excluded.</p>`;
+}
+
 function renderAccounts() {
   const accounts = state.accounts;
   const accountHtml = accounts.map((account) => `
@@ -438,9 +517,13 @@ function renderAccounts() {
   document.getElementById("overview-accounts").innerHTML = accountHtml;
   toggleEmpty("overview-accounts", "overview-accounts-empty", accounts.length === 0);
   document.getElementById("account-count").textContent = accounts.length;
-  setMoney("total-balance", state.netWorth);
-  document.getElementById("balance-caption").textContent = `Across ${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}`;
-  const composition = accounts.reduce((totals, account) => {
+  const includedAccounts = includeRetirement ? accounts : accounts.filter((account) => !account.isRetirementAccount);
+  const includedIds = new Set(includedAccounts.map((account) => account.id));
+  setMoney("total-balance", state.netWorth - (includeRetirement ? 0 : state.retirement.total));
+  document.getElementById("include-retirement").checked = includeRetirement;
+  document.getElementById("balance-caption").textContent = includeRetirement
+    ? `Across ${accounts.length} ${accounts.length === 1 ? "account" : "accounts"}` : "Excluding retirement accounts and their holdings";
+  const composition = includedAccounts.reduce((totals, account) => {
     if (account.type === "Credit card") totals.debt += account.currentBalance;
     else if (account.type === "Investment") totals.investments += account.currentBalance;
     else if (account.purpose === "Annual reserve") totals.reserves += account.currentBalance;
@@ -448,7 +531,8 @@ function renderAccounts() {
     else totals.other += account.currentBalance;
     return totals;
   }, { cash: 0, reserves: 0, investments: 0, other: 0, debt: 0 });
-  composition.investments += state.holdings.filter((holding) => holding.type !== "Savings" && !holding.archivedAt)
+  composition.investments += state.holdings.filter((holding) => holding.type !== "Savings" && !holding.archivedAt
+    && (includeRetirement || !holding.accountId || includedIds.has(holding.accountId)))
     .reduce((sum, holding) => sum + holding.currentValue, 0);
   renderAssetChart(composition);
   setMoney("net-worth-cash", composition.cash);
@@ -468,6 +552,7 @@ function renderAccounts() {
         </div>
       </div>
       <h3>${escapeHtml(account.name)}</h3><p>${escapeHtml([account.institution || account.type, account.purpose !== "General savings" ? account.purpose : ""].filter(Boolean).join(" · "))}</p>
+      ${account.isRetirementAccount ? '<span class="retirement-badge">Retirement</span>' : ""}
       <div class="account-card-balance">${moneyHtml(account.currentBalance)}${account.type === "Credit card" ? '<span class="balance-caption"> owed</span>' : ""}</div>
       <p class="account-opening">Starting balance ${moneyHtml(account.startingBalance)}</p>
       ${account.savingsSetAside > 0 ? `<p class="account-opening">Included savings set aside ${moneyHtml(account.savingsSetAside)}</p>` : ""}
@@ -478,6 +563,115 @@ function renderAccounts() {
 function goalAvailable(goal) {
   return (goal.saved || 0) + (goal.investmentValue || 0) + (goal.planProgress || 0)
     + (goal.activityContributed || 0) - (goal.activitySpent || 0);
+}
+
+let emergencySettingsInitialized = false;
+
+function updateEmergencySourceField() {
+  const manual = document.getElementById("emergency-source").value === "manual";
+  document.getElementById("emergency-manual-field").hidden = !manual;
+  document.getElementById("emergency-expenses").disabled = !manual;
+}
+
+function renderEmergencySavings() {
+  const settings = state.emergencySavings;
+  if (!settings) return;
+  const selected = state.goals.filter((goal) => settings.goalIds.includes(goal.id));
+  const active = selected.filter((goal) => !goal.archivedAt);
+  const available = active.reduce((sum, goal) => sum + goalAvailable(goal), 0);
+  const expenses = settings.expenseSource === "plan_needs"
+    ? Math.max(0, state.emergencyPlanBaseline?.amount || 0) : settings.monthlyExpenses;
+  const target = expenses * settings.targetMonths;
+  const months = expenses > 0 && active.length ? Math.max(0, available) / expenses : null;
+  const percent = target > 0 && active.length ? Math.max(0, available / target * 100) : null;
+  const remaining = Math.max(0, target - available);
+  const covered = Math.min(100, percent || 0);
+  const goalSlices = active.map((goal, index) => ({
+    goal, amount: Math.max(0, goalAvailable(goal)), color: CHART_COLORS[index % CHART_COLORS.length],
+  }));
+  const sliceTotal = goalSlices.reduce((sum, slice) => sum + slice.amount, 0);
+  let slicePosition = 0;
+  const sliceStops = goalSlices.filter((slice) => slice.amount > 0).map((slice) => {
+    const start = slicePosition;
+    slicePosition += slice.amount / sliceTotal * 100;
+    return `${slice.color} ${start}% ${slicePosition}%`;
+  });
+  const goalIds = new Set(active.map((goal) => goal.id));
+  const holdingsByType = new Map();
+  for (const holding of state.holdings) {
+    if (!goalIds.has(holding.goalId) || holding.archivedAt || holding.currentValue <= 0) continue;
+    holdingsByType.set(holding.type, (holdingsByType.get(holding.type) || 0) + holding.currentValue);
+  }
+  const typeSlices = [...holdingsByType.entries()].sort((a, b) => b[1] - a[1])
+    .map(([type, amount], index) => ({ type, amount, color: CHART_COLORS[index % CHART_COLORS.length] }));
+  const typeTotal = typeSlices.reduce((sum, slice) => sum + slice.amount, 0);
+  const source = settings.expenseSource === "plan_needs" ? `Plan needs · ${monthLabel(state.emergencyPlanBaseline?.month || currentMonth())}` : "Manual monthly expenses";
+  document.getElementById("emergency-dashboard").innerHTML = `
+    <section class="emergency-overview">
+      <div class="emergency-coverage"><span class="emergency-label">COVERAGE</span>
+        <div class="emergency-coverage-chart">
+          <div class="emergency-donut financial-chart-visual" aria-hidden="true" style="background:conic-gradient(#40805a 0% ${covered}%, #dce8da ${covered}% 100%)">
+            <div>${percent === null ? "—" : `${percent.toFixed(0)}%`}</div>
+          </div>
+          <strong class="emergency-ratio">${months === null ? "—" : months.toFixed(1)} <small>months</small></strong>
+        </div>
+        <p>${months === null ? "Link a goal and set an expense baseline to calculate coverage." : `<span class="emergency-ratio-percent">${percent.toFixed(0)}% of</span> a ${settings.targetMonths}-month target`}</p>
+      </div>
+      <div class="emergency-metrics">
+        <div><span>Available savings</span><strong>${active.length ? moneyHtml(available) : "—"}</strong></div>
+        <div><span>Monthly essentials</span><strong>${expenses > 0 ? moneyHtml(expenses) : "—"}</strong><small>${escapeHtml(source)}</small></div>
+        <div><span>Target amount</span><strong>${target > 0 ? moneyHtml(target) : "—"}</strong></div>
+        <div><span>Still needed</span><strong>${percent === null ? "—" : moneyHtml(remaining)}</strong></div>
+      </div>
+    </section>
+    <section class="panel emergency-linked"><div class="panel-heading"><div><h2>Linked goals</h2><p>Available balances from your selected goals.</p></div><button class="button button-outline button-small" type="button" data-page-link="goals">View goals</button></div>
+      ${sliceTotal > 0 ? `<div class="emergency-composition financial-chart-visual" aria-hidden="true" style="background:linear-gradient(to right, ${sliceStops.join(",")})"></div><p class="emergency-composition-caption">Share of positive goal balances</p>` : ""}
+      ${active.length ? goalSlices.map(({ goal, amount, color }) => `<div class="emergency-goal-row">
+        <strong><i class="emergency-swatch" style="background:${color}"></i>${escapeHtml(goal.name)}</strong>
+        <span class="emergency-goal-values">${moneyHtml(goalAvailable(goal))}${sliceTotal > 0 ? `<small class="financial-chart-visual">${(amount / sliceTotal * 100).toFixed(0)}%</small>` : ""}</span>
+      </div>`).join("") : '<p class="emergency-empty">No active goals linked yet. Choose your existing emergency goals in settings below.</p>'}
+      ${selected.length > active.length ? '<p class="form-hint">Archived goals are excluded from coverage.</p>' : ""}
+    </section>
+    <section class="panel emergency-linked">
+      <div class="panel-heading"><div><h2>Savings by type</h2><p>Current values of holdings linked to your emergency goals.</p></div></div>
+      ${typeTotal > 0 ? `<div class="emergency-type-chart">
+        ${donutChart(typeSlices, "By type")}
+        <div class="emergency-type-legend">${typeSlices.map(({ type, amount, color }) => `<div class="emergency-goal-row">
+          <strong><i class="emergency-swatch" style="background:${color}"></i>${escapeHtml(type)}</strong>
+          <span class="emergency-goal-values">${moneyHtml(amount)}<small class="financial-chart-visual">${(amount / typeTotal * 100).toFixed(0)}%</small></span>
+        </div>`).join("")}</div>
+      </div>` : '<p class="emergency-empty">No positive holdings linked to these goals yet.</p>'}
+      <p class="form-hint">This breakdown excludes goal-only contributions and spending recorded at goal level.</p>
+    </section>`;
+  document.getElementById("emergency-goal-options").innerHTML = state.goals.filter((goal) => !goal.archivedAt).map((goal) => `
+    <label><input type="checkbox" name="goalIds" value="${escapeHtml(goal.id)}" ${settings.goalIds.includes(goal.id) ? "checked" : ""}> ${escapeHtml(goal.name)}</label>`).join("") || "<p>Create a savings goal first.</p>";
+  document.getElementById("emergency-source").value = settings.expenseSource;
+  for (const [inputId, value] of [["emergency-expenses", settings.monthlyExpenses], ["emergency-months", settings.targetMonths]]) {
+    const input = document.getElementById(inputId);
+    input.type = "number";
+    input.readOnly = false;
+    delete input.dataset.privacyOriginalType;
+    delete input.dataset.privacyOriginalValue;
+    delete input.dataset.privacyOriginalReadOnly;
+    input.value = value;
+  }
+  updateEmergencySourceField();
+  if (!emergencySettingsInitialized) {
+    document.getElementById("emergency-settings").open = !active.length || !expenses;
+    emergencySettingsInitialized = true;
+  }
+}
+
+async function saveEmergencySavings(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = new FormData(form);
+  await saveRequest("/api/emergency-savings", "PUT", {
+    goalIds: values.getAll("goalIds"),
+    expenseSource: values.get("expenseSource"),
+    monthlyExpenses: Number(document.getElementById("emergency-expenses").value),
+    targetMonths: Number(values.get("targetMonths")),
+  }, "Emergency savings settings saved.");
 }
 
 function goalAnnualFunding(goal) {
@@ -506,7 +700,7 @@ function goalActivityMarkup(goal) {
   </details>`;
 }
 
-function goalMarkup(goal, detailed) {
+function goalMarkup(goal, detailed, position = null) {
   const annual = goal.trackingMode === "annual_funding";
   const progress = annual ? goalAnnualFunding(goal) : goalAvailable(goal);
   const percent = goal.target > 0 ? Math.max(0, Math.min(100, Math.round(progress / goal.target * 100))) : 0;
@@ -520,8 +714,13 @@ function goalMarkup(goal, detailed) {
     ? `<div class="goal-card-foot"><span>${moneyHtml(progress)} ${annual ? `funded in ${goal.fundingYear}` : "available"}</span><strong>${moneyHtml(goal.target)} goal</strong></div>`
     : `<div class="goal-subline"><span>${moneyHtml(progress)} of ${moneyHtml(goal.target)}${annual ? ` · ${goal.fundingYear} funding` : ""}</span></div>`;
   const canDelete = !goal.archivedAt || linkedHoldings.length === 0;
-  return `<div class="${detailed ? "goal-card" : "goal-item"}">
-    ${detailed ? `<div class="account-card-top"><span>${goal.archivedAt ? `Archived ${escapeHtml(dateLabel(goal.archivedAt.slice(0, 10)))}` : ""}</span><div class="card-actions"><button class="goal-action-button" data-goal-archive="${goal.archivedAt ? "restore" : "archive"}" data-id="${escapeHtml(goal.id)}" aria-label="${goal.archivedAt ? "Restore" : "Archive"} ${escapeHtml(goal.name)}" title="${goal.archivedAt ? "Restore goal" : "Archive goal"}">${goal.archivedAt ? RESTORE_GOAL_ICON : ARCHIVE_GOAL_ICON}</button>${goal.archivedAt ? "" : `<button class="remove-button" data-edit="goal" data-id="${escapeHtml(goal.id)}" aria-label="Edit ${escapeHtml(goal.name)}" title="Edit goal">✎</button>`}${canDelete ? `<button class="remove-button" data-remove="goal" data-id="${escapeHtml(goal.id)}" aria-label="Remove ${escapeHtml(goal.name)}" title="Remove goal">×</button>` : ""}</div></div>` : ""}
+  const reorderControls = position ? `<div class="goal-reorder-controls">
+    <button class="goal-drag-handle" type="button" draggable="true" data-goal-drag aria-label="Drag ${escapeHtml(goal.name)} to reorder" title="Drag to reorder">⠿</button>
+    <button class="goal-move-button" type="button" data-goal-move="-1" aria-label="Move ${escapeHtml(goal.name)} earlier" title="Move earlier" ${position.index === 0 ? "disabled" : ""}>↑</button>
+    <button class="goal-move-button" type="button" data-goal-move="1" aria-label="Move ${escapeHtml(goal.name)} later" title="Move later" ${position.index === position.count - 1 ? "disabled" : ""}>↓</button>
+  </div>` : "";
+  return `<div class="${detailed ? "goal-card" : "goal-item"}" ${position ? `data-order-goal="${escapeHtml(goal.id)}"` : ""}>
+    ${detailed ? `<div class="account-card-top">${reorderControls || `<span>${goal.archivedAt ? `Archived ${escapeHtml(dateLabel(goal.archivedAt.slice(0, 10)))}` : ""}</span>`}<div class="card-actions"><button class="goal-action-button" data-goal-archive="${goal.archivedAt ? "restore" : "archive"}" data-id="${escapeHtml(goal.id)}" aria-label="${goal.archivedAt ? "Restore" : "Archive"} ${escapeHtml(goal.name)}" title="${goal.archivedAt ? "Restore goal" : "Archive goal"}">${goal.archivedAt ? RESTORE_GOAL_ICON : ARCHIVE_GOAL_ICON}</button>${goal.archivedAt ? "" : `<button class="remove-button" data-edit="goal" data-id="${escapeHtml(goal.id)}" aria-label="Edit ${escapeHtml(goal.name)}" title="Edit goal">✎</button>`}${canDelete ? `<button class="remove-button" data-remove="goal" data-id="${escapeHtml(goal.id)}" aria-label="Remove ${escapeHtml(goal.name)}" title="Remove goal">×</button>` : ""}</div></div>` : ""}
     <div class="goal-item-heading"><strong>${escapeHtml(goal.name)}</strong>${detailed ? `<span>${percent}%</span>` : ""}</div>
     <div class="progress-track"><div class="progress-fill" style="width:${percent}%"></div></div>
     ${progressSummary}
@@ -534,14 +733,56 @@ function goalMarkup(goal, detailed) {
   </div>`;
 }
 
+const expandedGoalIds = new Set();
+
+function goalListMarkup(goal, position = null) {
+  const annual = goal.trackingMode === "annual_funding";
+  const progress = annual ? goalAnnualFunding(goal) : goalAvailable(goal);
+  const percent = goal.target > 0 ? Math.max(0, Math.min(100, Math.round(progress / goal.target * 100))) : 0;
+  const expanded = expandedGoalIds.has(goal.id);
+  const holdings = state.holdings.filter((holding) => holding.goalId === goal.id);
+  const holdingRows = holdings.map((holding) => `<div class="goal-investment-row">
+    <div class="goal-investment-copy"><strong>${escapeHtml(holding.name)}</strong><span>${escapeHtml(holding.type)}${holding.investmentDate ? ` · Started ${escapeHtml(dateLabel(holding.investmentDate))}` : ""}</span></div>
+    <strong>${moneyHtml(holding.currentValue)}</strong>
+  </div>`).join("");
+  return `<article class="goal-list-row" ${position ? `data-order-goal="${escapeHtml(goal.id)}"` : ""}>
+    <div class="goal-list-main">
+      <div class="goal-list-leading">${position && position.count > 1 ? `<button class="goal-drag-handle" type="button" draggable="true" data-goal-drag aria-label="Drag ${escapeHtml(goal.name)} to reorder" title="Drag to reorder">⠿</button>` : '<span class="goal-list-mark" aria-hidden="true">◎</span>'}</div>
+      <div class="goal-list-name"><strong>${escapeHtml(goal.name)}</strong><span>${goal.archivedAt ? "Archived" : annual ? `Annual funding · ${goal.fundingYear}` : "Savings balance"}</span></div>
+      <div class="goal-list-progress">
+        <div class="goal-list-progress-label"><span>${moneyHtml(progress)} <small>${annual ? "funded" : "available"}</small></span><span class="goal-list-percent">${percent}%</span></div>
+        <div class="progress-track"><div class="progress-fill" style="width:${percent}%"></div></div>
+        <div class="goal-list-target">Target ${moneyHtml(goal.target)}</div>
+      </div>
+      <button class="goal-expand-button" type="button" data-expand-goal="${escapeHtml(goal.id)}" aria-expanded="${expanded}" aria-controls="goal-details-${escapeHtml(goal.id)}" aria-label="${expanded ? "Collapse" : "Expand"} ${escapeHtml(goal.name)}"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 8 5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </div>
+    <div class="goal-list-details" id="goal-details-${escapeHtml(goal.id)}" ${expanded ? "" : "hidden"}>
+      ${goal.saved > 0 ? `<p class="goal-progress-breakdown">${moneyHtml(goal.saved)} opening savings</p>` : ""}
+      ${goalActivityMarkup(goal)}
+      <div class="goal-investments"><div class="goal-investments-heading"><strong>Linked investments</strong><span>${holdings.length}</span></div>
+        ${holdingRows || '<p class="goal-investments-empty">No linked investments</p>'}</div>
+      <div class="goal-list-detail-actions">
+        ${position && position.count > 1 ? `<div class="goal-reorder-controls">
+          <button class="goal-move-button" type="button" data-goal-move="-1" aria-label="Move ${escapeHtml(goal.name)} earlier" title="Move earlier" ${position.index === 0 ? "disabled" : ""}>↑</button>
+          <button class="goal-move-button" type="button" data-goal-move="1" aria-label="Move ${escapeHtml(goal.name)} later" title="Move later" ${position.index === position.count - 1 ? "disabled" : ""}>↓</button>
+        </div>` : ""}
+        ${goal.archivedAt ? "" : `<button class="button button-outline button-small" data-edit="goal" data-id="${escapeHtml(goal.id)}">Edit goal</button>`}
+        <button class="button button-outline button-small" data-goal-archive="${goal.archivedAt ? "restore" : "archive"}" data-id="${escapeHtml(goal.id)}">${goal.archivedAt ? "Restore" : "Archive"}</button>
+        ${!goal.archivedAt || !holdings.length ? `<button class="button button-outline button-small goal-delete-button" data-remove="goal" data-id="${escapeHtml(goal.id)}">Delete</button>` : ""}
+      </div>
+    </div>
+  </article>`;
+}
+
 function renderGoals() {
   const active = state.goals.filter((goal) => !goal.archivedAt);
   const archived = state.goals.filter((goal) => goal.archivedAt);
-  document.getElementById("goals-grid").innerHTML = active.map((goal) => goalMarkup(goal, true)).join("");
+  document.getElementById("goal-reorder-hint").hidden = active.length < 2;
+  document.getElementById("goals-grid").innerHTML = active.map((goal, index) => goalListMarkup(goal, { index, count: active.length })).join("");
   toggleEmpty("goals-grid", "goals-empty", active.length === 0);
   document.getElementById("archived-goals").hidden = archived.length === 0;
   document.getElementById("archived-goal-count").textContent = `(${archived.length})`;
-  document.getElementById("archived-goals-grid").innerHTML = archived.map((goal) => goalMarkup(goal, true)).join("");
+  document.getElementById("archived-goals-grid").innerHTML = archived.map((goal) => goalListMarkup(goal)).join("");
   document.getElementById("overview-goals").innerHTML = active.map((goal) => goalMarkup(goal, false)).join("");
   toggleEmpty("overview-goals", "overview-goals-empty", active.length === 0);
   const saved = active.reduce((sum, goal) => sum + goalAvailable(goal), 0);
@@ -550,6 +791,105 @@ function renderGoals() {
     <div><span>TOTAL AVAILABLE</span><strong>${moneyHtml(saved)}</strong></div>
     <div><span>GOAL TARGETS</span><strong>${moneyHtml(target)}</strong></div>
     <div><span>ACTIVE GOALS</span><strong>${active.length}</strong></div>`;
+}
+
+let draggedGoalId = null;
+let goalDropTarget = null;
+let goalOrderSaving = false;
+
+function clearGoalDropIndicator() {
+  document.querySelectorAll("#goals-grid .goal-drop-before, #goals-grid .goal-drop-after")
+    .forEach((card) => card.classList.remove("goal-drop-before", "goal-drop-after"));
+  goalDropTarget = null;
+}
+
+async function saveGoalOrder(ids, movedId) {
+  if (goalOrderSaving) return;
+  const current = state.goals.filter((goal) => !goal.archivedAt).map((goal) => goal.id);
+  if (ids.every((goalId, index) => goalId === current[index])) return;
+  goalOrderSaving = true;
+  try {
+    const saved = await saveRequest("/api/goal-order", "PUT", { goalIds: ids }, "Goal priorities saved.");
+    if (!saved) return;
+    const goal = state.goals.find((item) => item.id === movedId);
+    const position = ids.indexOf(movedId) + 1;
+    document.getElementById("goal-order-status").textContent = `${goal?.name || "Goal"} moved to position ${position} of ${ids.length}.`;
+    const card = [...document.querySelectorAll("#goals-grid [data-order-goal]")].find((item) => item.dataset.orderGoal === movedId);
+    card?.querySelector("[data-goal-drag]")?.focus({ preventScroll: true });
+  } finally {
+    goalOrderSaving = false;
+  }
+}
+
+function initializeGoalReordering() {
+  const grid = document.getElementById("goals-grid");
+  document.getElementById("page-goals").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-expand-goal]");
+    if (!button) return;
+    const goalId = button.dataset.expandGoal;
+    const expanded = !expandedGoalIds.has(goalId);
+    if (expanded) expandedGoalIds.add(goalId);
+    else expandedGoalIds.delete(goalId);
+    button.setAttribute("aria-expanded", String(expanded));
+    const name = state.goals.find((goal) => goal.id === goalId)?.name || "goal";
+    button.setAttribute("aria-label", `${expanded ? "Collapse" : "Expand"} ${name}`);
+    button.closest(".goal-list-row").querySelector(".goal-list-details").hidden = !expanded;
+  });
+  grid.addEventListener("dragstart", (event) => {
+    const handle = event.target.closest("[data-goal-drag]");
+    if (!handle || goalOrderSaving) {
+      event.preventDefault();
+      return;
+    }
+    const card = handle.closest("[data-order-goal]");
+    draggedGoalId = card.dataset.orderGoal;
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", draggedGoalId);
+    card.classList.add("goal-dragging");
+  });
+  grid.addEventListener("dragover", (event) => {
+    const card = event.target.closest("[data-order-goal]");
+    clearGoalDropIndicator();
+    if (!draggedGoalId || !card || card.dataset.orderGoal === draggedGoalId) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    const rect = card.getBoundingClientRect();
+    const first = grid.querySelector("[data-order-goal]").getBoundingClientRect();
+    const horizontal = first.width < grid.getBoundingClientRect().width * 0.8;
+    const before = horizontal ? event.clientX < rect.left + rect.width / 2 : event.clientY < rect.top + rect.height / 2;
+    goalDropTarget = { id: card.dataset.orderGoal, before };
+    card.classList.add(before ? "goal-drop-before" : "goal-drop-after");
+  });
+  grid.addEventListener("dragleave", (event) => {
+    if (!grid.contains(event.relatedTarget)) clearGoalDropIndicator();
+  });
+  grid.addEventListener("drop", (event) => {
+    if (!draggedGoalId || !goalDropTarget) return;
+    event.preventDefault();
+    const moved = draggedGoalId;
+    const target = goalDropTarget;
+    const ids = state.goals.filter((goal) => !goal.archivedAt).map((goal) => goal.id).filter((goalId) => goalId !== moved);
+    const index = ids.indexOf(target.id);
+    if (index >= 0) ids.splice(index + (target.before ? 0 : 1), 0, moved);
+    clearGoalDropIndicator();
+    if (index >= 0) void saveGoalOrder(ids, moved);
+  });
+  grid.addEventListener("dragend", () => {
+    draggedGoalId = null;
+    grid.querySelectorAll(".goal-dragging").forEach((card) => card.classList.remove("goal-dragging"));
+    clearGoalDropIndicator();
+  });
+  grid.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-goal-move]");
+    if (!button || goalOrderSaving) return;
+    const goalId = button.closest("[data-order-goal]").dataset.orderGoal;
+    const ids = state.goals.filter((goal) => !goal.archivedAt).map((goal) => goal.id);
+    const from = ids.indexOf(goalId);
+    const to = from + Number(button.dataset.goalMove);
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    void saveGoalOrder(ids, goalId);
+  });
 }
 
 function savingsTargetMarkup(target, editable = false) {
@@ -991,6 +1331,8 @@ function render() {
   renderProfile();
   renderAccounts();
   renderGoals();
+  renderEmergencySavings();
+  renderRetirement();
   renderTransactions();
   renderMonthlySpending();
   renderHoldings();
@@ -1040,7 +1382,8 @@ function openForm(kind, item = null, extra = {}) {
   const accountTypes = ACCOUNT_TYPES;
   if (kind === "account") {
     title = item ? "Edit account" : "Add account";
-    fields = `<div class="form-fields">${field("name", "Account name", { value: item?.name || "", placeholder: "e.g. Everyday account" })}${field("type", "Account type", { choices: accountTypes, value: item?.type || accountTypes[0] })}${field("purpose", "How is this account used?", { choices: ACCOUNT_PURPOSES, value: item?.purpose || ACCOUNT_PURPOSES[0] })}${field("institution", "Bank or institution", { required: false, value: item?.institution || "", placeholder: "Optional" })}${field("startingBalance", "Starting balance", { type: "number", value: item?.startingBalance ?? 0, hint: "Exclude linked Savings entries and investments. For credit cards, enter the amount owed." })}</div>`;
+    fields = `<div class="form-fields">${field("name", "Account name", { value: item?.name || "", placeholder: "e.g. Everyday account" })}${field("type", "Account type", { choices: accountTypes, value: item?.type || accountTypes[0] })}${field("purpose", "How is this account used?", { choices: ACCOUNT_PURPOSES, value: item?.purpose || ACCOUNT_PURPOSES[0] })}${field("institution", "Bank or institution", { required: false, value: item?.institution || "", placeholder: "Optional" })}${field("startingBalance", "Starting balance", { type: "number", value: item?.startingBalance ?? 0, hint: "Exclude linked Savings entries and investments. For credit cards, enter the amount owed." })}
+      <label class="retirement-form-check full"><input type="checkbox" name="isRetirementAccount" ${item?.isRetirementAccount ? "checked" : ""}> <span><strong>Retirement account</strong><small>Include this account and all its linked holdings in Retirement.</small></span></label></div>`;
   } else if (kind === "goal") {
     title = item ? "Edit savings goal" : "Create a savings goal";
     fields = `<div class="form-fields">${field("name", "What are you saving for?", { value: item?.name || "", placeholder: "e.g. Misc 2027", full: true })}
@@ -1170,6 +1513,16 @@ function openForm(kind, item = null, extra = {}) {
     typeInput.addEventListener("change", updateTransferFields);
     form.elements.namedItem("date").addEventListener("change", updateTransferFields);
     updateTransferFields();
+  }
+  if (kind === "account") {
+    const type = form.elements.namedItem("type");
+    const retirement = form.elements.namedItem("isRetirementAccount");
+    const updateRetirement = () => {
+      retirement.disabled = type.value === "Credit card";
+      if (retirement.disabled) retirement.checked = false;
+    };
+    type.addEventListener("change", updateRetirement);
+    updateRetirement();
   }
   if (kind === "holding") {
     form.elements.namedItem("type").addEventListener("change", updateHoldingFields);
@@ -1315,7 +1668,9 @@ async function onFormSubmit(event) {
   } else if (kind === "account" || kind === "goal" || kind === "transaction" || kind === "savings-target" || kind === "holding") {
     const resource = kind === "savings-target" ? "savings-targets" : `${kind}s`;
     endpoint = `/api/${resource}${isEditing ? `/${encodeURIComponent(recordId)}` : ""}`;
-    if (kind === "transaction") {
+    if (kind === "account") {
+      payload = { ...values, isRetirementAccount: values.isRetirementAccount === "on" };
+    } else if (kind === "transaction") {
       if (values.type !== "transfer") values.destinationAccountId = null;
       if (values.type === "transfer") values.category = "";
       values.savingsTargetId = values.type === "transfer" ? values.savingsTargetId || null : null;
@@ -1945,6 +2300,15 @@ document.getElementById("sync-plan-amounts").addEventListener("click", async () 
 });
 document.getElementById("cancel-form").addEventListener("click", () => document.getElementById("form-dialog").close());
 document.getElementById("export-button").addEventListener("click", exportBackup);
+document.getElementById("demo-toggle").addEventListener("click", toggleDemo);
+document.getElementById("include-retirement").addEventListener("change", (event) => {
+  includeRetirement = event.target.checked;
+  localStorage.setItem("ledgerly-include-retirement", String(includeRetirement));
+  if (state) {
+    renderAccounts();
+    applyPrivacyMode();
+  }
+});
 document.querySelectorAll("[data-privacy-toggle]").forEach((toggle) => {
   toggle.addEventListener("click", () => setPrivacyMode(!financialValuesMasked));
 });
@@ -1956,6 +2320,8 @@ document.getElementById("import-file").addEventListener("change", (event) => {
 document.getElementById("copy-month-button").addEventListener("click", copySelectedMonth);
 document.getElementById("copy-spending-button").addEventListener("click", copyMonthlySpending);
 document.getElementById("profile-form").addEventListener("submit", saveProfile);
+document.getElementById("emergency-source").addEventListener("change", updateEmergencySourceField);
+document.getElementById("emergency-form").addEventListener("submit", saveEmergencySavings);
 window.addEventListener("beforeunload", (event) => {
   if (!hasPendingMonthlyChanges()) return;
   event.preventDefault();
@@ -1963,6 +2329,7 @@ window.addEventListener("beforeunload", (event) => {
 });
 
 applyPrivacyMode();
+initializeGoalReordering();
 
 initialize().catch((error) => {
   console.error("Could not initialize Ledgerly.", error);

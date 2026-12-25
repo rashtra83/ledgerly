@@ -7,7 +7,7 @@ const ACCOUNT_TYPES = new Set(["Checking", "Savings", "Cash", "Credit card", "In
 const CURRENCIES = new Set(["INR", "USD", "EUR", "GBP", "CAD", "AUD", "JPY"]);
 const SECTIONS = new Set(["plan", "personal", "credit_card"]);
 const ALLOCATION_TYPES = new Set(["needs", "wants", "savings"]);
-const HOLDING_TYPES = new Set(["Stocks", "Mutual funds", "Fixed deposit", "Gold", "ESPP", "Other", "Savings"]);
+const HOLDING_TYPES = new Set(["Stocks", "Mutual funds", "Fixed deposit", "Gold", "ESPP", "EPF", "Other", "Savings"]);
 const CARD_CATEGORIES = new Set(["Food & dining", "Transport", "Bills & utilities", "Shopping", "Health", "Entertainment", "Home", "Travel", "Other"]);
 const DEFAULT_CREDIT_CARDS = ["HDFC Diners Black", "HDFC Swiggy", "SBI Cashback", "ICICI Sapphire"];
 
@@ -79,6 +79,7 @@ function mapAccount(row, balance, savingsMinor = 0) {
     type: row.type,
     institution: row.institution,
     purpose: row.purpose || "General savings",
+    isRetirementAccount: Boolean(row.is_retirement_account),
     startingBalance: valueToAmount(row.opening_balance_minor),
     savingsSetAside: valueToAmount(savingsMinor),
     currentBalance: valueToAmount(balance + savingsMinor),
@@ -214,6 +215,9 @@ class FinanceDatabase {
       { version: 22, file: "022_goal_activity.sql" },
       { version: 23, file: "023_goal_funded_monthly_money.sql" },
       { version: 24, file: "024_goal_tracking_mode.sql" },
+      { version: 25, file: "025_goal_sort_order.sql" },
+      { version: 26, file: "026_epf_holdings.sql" },
+      { version: 27, file: "027_retirement_accounts.sql" },
     ];
     for (const migration of migrations) {
       if (version >= migration.version) continue;
@@ -346,6 +350,41 @@ class FinanceDatabase {
     return this.getProfile();
   }
 
+  _normalizeEmergencySavings(input) {
+    object(input, "Emergency savings settings");
+    const goalIds = input.goalIds ?? [];
+    if (!Array.isArray(goalIds) || goalIds.length > 100 || new Set(goalIds).size !== goalIds.length) {
+      fail("Choose a valid list of emergency goals.");
+    }
+    for (const goalId of goalIds) {
+      if (!this.readOne("SELECT id FROM goals WHERE id = ?", [id(goalId)])) fail("An emergency goal was not found.");
+    }
+    const expenseSource = input.expenseSource ?? "manual";
+    if (!["manual", "plan_needs"].includes(expenseSource)) fail("Choose a valid expense source.");
+    const monthlyExpenses = valueToAmount(minorUnits(input.monthlyExpenses ?? 0, "Monthly expenses"));
+    const targetMonths = Number(input.targetMonths ?? 6);
+    if (!Number.isInteger(targetMonths) || targetMonths < 1 || targetMonths > 36) fail("Coverage target must be between 1 and 36 months.");
+    return { goalIds, expenseSource, monthlyExpenses, targetMonths };
+  }
+
+  getEmergencySavings() {
+    const row = this.readOne("SELECT value FROM app_meta WHERE key = 'emergency_savings'");
+    if (!row) return { goalIds: [], expenseSource: "manual", monthlyExpenses: 0, targetMonths: 6 };
+    const settings = JSON.parse(row.value);
+    const existing = new Set(this.readRows("SELECT id FROM goals").map((goal) => goal.id));
+    return { ...settings, goalIds: settings.goalIds.filter((goalId) => existing.has(goalId)) };
+  }
+
+  _storeEmergencySavings(input) {
+    const settings = this._normalizeEmergencySavings(input);
+    this.run("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('emergency_savings', ?)", [JSON.stringify(settings)]);
+    return settings;
+  }
+
+  updateEmergencySavings(input) {
+    return this.mutate(() => this._storeEmergencySavings(input));
+  }
+
   _normalizeSavingsTargetDefaults(items) {
     if (!Array.isArray(items)) fail("Default savings targets must be a list.");
     if (items.length > 100) fail("There can be at most 100 default savings targets.");
@@ -472,15 +511,22 @@ class FinanceDatabase {
     const name = text(input.name, "Account name");
     const type = text(input.type, "Account type", 30);
     if (!ACCOUNT_TYPES.has(type)) fail("Choose a valid account type.");
+    const retirement = this._retirementFlag(input.isRetirementAccount, type);
     const institution = optionalText(input.institution, "Institution");
     const purpose = text(input.purpose ?? "General savings", "Account purpose", 30);
     if (!["General savings", "Monthly spending", "Annual reserve"].includes(purpose)) fail("Choose a valid account purpose.");
     const startingBalance = minorUnits(input.startingBalance ?? 0, "Starting balance");
     this.run(
-      "INSERT INTO accounts (id, name, type, institution, purpose, opening_balance_minor, created_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
-      [recordId, name, type, institution, purpose, startingBalance],
+      "INSERT INTO accounts (id, name, type, institution, purpose, opening_balance_minor, is_retirement_account, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+      [recordId, name, type, institution, purpose, startingBalance, retirement],
     );
     return recordId;
+  }
+
+  _retirementFlag(value, type) {
+    if (value !== undefined && typeof value !== "boolean") fail("Retirement account must be true or false.");
+    if (value && type === "Credit card") fail("Credit cards cannot be retirement accounts.");
+    return value ? 1 : 0;
   }
 
   createAccount(input) {
@@ -496,6 +542,7 @@ class FinanceDatabase {
     const name = text(input.name ?? existing.name, "Account name");
     const type = text(input.type ?? existing.type, "Account type", 30);
     if (!ACCOUNT_TYPES.has(type)) fail("Choose a valid account type.");
+    const retirement = this._retirementFlag(input.isRetirementAccount ?? Boolean(existing.is_retirement_account), type);
     if (!["Savings", "Checking"].includes(type) && this.readOne(
       "SELECT id FROM investment_holdings WHERE account_id = ? AND type = 'Savings' LIMIT 1", [recordId],
     )) fail("Move or remove linked savings before changing this account type.");
@@ -504,8 +551,8 @@ class FinanceDatabase {
     if (!["General savings", "Monthly spending", "Annual reserve"].includes(purpose)) fail("Choose a valid account purpose.");
     const startingBalance = minorUnits(input.startingBalance ?? valueToAmount(existing.opening_balance_minor), "Starting balance");
     this.mutate(() => this.run(
-      "UPDATE accounts SET name = ?, type = ?, institution = ?, purpose = ?, opening_balance_minor = ? WHERE id = ?",
-      [name, type, institution, purpose, startingBalance, recordId],
+      "UPDATE accounts SET name = ?, type = ?, institution = ?, purpose = ?, opening_balance_minor = ?, is_retirement_account = ? WHERE id = ?",
+      [name, type, institution, purpose, startingBalance, retirement, recordId],
     ));
     return this.accountBalances().find((account) => account.id === recordId);
   }
@@ -540,9 +587,12 @@ class FinanceDatabase {
     const archivedAt = input.archivedAt == null ? null : text(input.archivedAt, "Archive date", 40);
     if (archivedAt && Number.isNaN(Date.parse(archivedAt))) fail("Archive date is invalid.");
     const tracking = this._goalTracking(input);
+    const nextOrder = this.readOne("SELECT COALESCE(MAX(sort_order), -1) + 1 AS value FROM goals").value;
+    const sortOrder = input.sortOrder == null ? nextOrder : Number(input.sortOrder);
+    if (!Number.isSafeInteger(sortOrder) || sortOrder < 0) fail("Goal order is invalid.");
     this.run(
-      "INSERT INTO goals (id, name, target_minor, saved_minor, archived_at, tracking_mode, funding_year, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
-      [recordId, text(input.name, "Goal name"), minorUnits(input.target, "Target"), minorUnits(input.saved ?? 0, "Saved amount"), archivedAt, tracking.mode, tracking.year],
+      "INSERT INTO goals (id, name, target_minor, saved_minor, archived_at, tracking_mode, funding_year, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+      [recordId, text(input.name, "Goal name"), minorUnits(input.target, "Target"), minorUnits(input.saved ?? 0, "Saved amount"), archivedAt, tracking.mode, tracking.year, sortOrder],
     );
     return recordId;
   }
@@ -551,6 +601,21 @@ class FinanceDatabase {
     let recordId;
     this.mutate(() => { recordId = this._insertGoal(input); });
     return this.readOne("SELECT * FROM goals WHERE id = ?", [recordId]);
+  }
+
+  reorderGoals(goalIds) {
+    if (!Array.isArray(goalIds)) fail("Goal order must be a list.");
+    return this.mutate(() => {
+      const goals = this.readRows("SELECT id, archived_at FROM goals ORDER BY sort_order, created_at, name, id");
+      const active = goals.filter((goal) => !goal.archived_at).map((goal) => goal.id);
+      if (goalIds.length !== active.length || new Set(goalIds).size !== active.length
+        || goalIds.some((goalId) => !active.includes(goalId))) {
+        fail("Goals have changed. Refresh and try again.", 409);
+      }
+      const ordered = [...goalIds, ...goals.filter((goal) => goal.archived_at).map((goal) => goal.id)];
+      ordered.forEach((goalId, position) => this.run("UPDATE goals SET sort_order = ? WHERE id = ?", [position, goalId]));
+      return { ordered: goalIds };
+    });
   }
 
   updateGoal(recordId, input) {
@@ -1567,8 +1632,40 @@ class FinanceDatabase {
     });
   }
 
+  retirementSummary(accounts, holdings) {
+    const retirementAccounts = accounts.filter((account) => account.isRetirementAccount && account.type !== "Credit card");
+    const types = new Map();
+    const minor = (amount) => Math.round(amount * 100);
+    const addType = (type, amount) => types.set(type, (types.get(type) || 0) + amount);
+    let total = 0;
+    const rows = retirementAccounts.map((account) => {
+      const linked = holdings.filter((holding) => holding.accountId === account.id && !holding.archivedAt);
+      const otherHoldings = linked.filter((holding) => holding.type !== "Savings")
+        .reduce((sum, holding) => sum + minor(holding.currentValue), 0);
+      const amount = minor(account.currentBalance) + otherHoldings;
+      total += amount;
+      addType(account.type === "Investment" ? "Uninvested cash" : `${account.type} balance`,
+        minor(account.currentBalance) - minor(account.savingsSetAside));
+      for (const holding of linked) addType(holding.type, minor(holding.currentValue));
+      return { id: account.id, name: account.name, type: account.type, balance: account.currentBalance,
+        investmentValue: valueToAmount(otherHoldings), total: valueToAmount(amount), holdings: linked };
+    });
+    return {
+      total: valueToAmount(total),
+      accounts: rows,
+      byType: [...types.entries()].filter(([, amount]) => amount !== 0)
+        .map(([type, amount]) => ({ type, amount: valueToAmount(amount) })).sort((a, b) => b.amount - a.amount),
+    };
+  }
+
   getState(selectedMonth) {
     const validMonth = month(selectedMonth);
+    const today = new Date();
+    const currentMonth = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+    const emergencyNeeds = this.readOne(
+      "SELECT COALESCE(SUM(amount_minor), 0) AS amount FROM budget_items WHERE month = ? AND section = 'plan' AND allocation_type = 'needs'",
+      [currentMonth],
+    );
     const monthRecord = this.readOne("SELECT salary_received_minor FROM budget_months WHERE month = ?", [validMonth]);
     const accounts = this.accountBalances();
     const transactions = this.readRows(
@@ -1602,8 +1699,11 @@ class FinanceDatabase {
       .reduce((total, holding) => total + Math.round(holding.currentValue * 100), 0);
     return {
       profile: this.getProfile(),
+      emergencySavings: this.getEmergencySavings(),
+      emergencyPlanBaseline: { month: currentMonth, amount: valueToAmount(emergencyNeeds.amount) },
       accounts,
       netWorth: valueToAmount(netWorthMinor),
+      retirement: this.retirementSummary(accounts, holdings),
       netWorthHistory: this.netWorthHistory(),
       monthlySpending: this.readRows("SELECT * FROM monthly_spending WHERE month = ? ORDER BY category, name", [validMonth]).map(mapMonthlySpending),
       planCompletions: this.planCompletions(validMonth),
@@ -1615,7 +1715,7 @@ class FinanceDatabase {
                 COALESCE((SELECT SUM(amount_minor) FROM plan_completions WHERE goal_id = goals.id AND kind = 'goal_progress'), 0) AS plan_progress_minor,
                 COALESCE((SELECT SUM(amount_minor) FROM goal_activities WHERE goal_id = goals.id AND kind = 'contribution'), 0) AS contributed_minor,
                 COALESCE((SELECT SUM(amount_minor) FROM goal_activities WHERE goal_id = goals.id AND kind = 'spend'), 0) AS spent_minor
-         FROM goals ORDER BY goals.created_at, goals.name`,
+         FROM goals ORDER BY goals.sort_order, goals.created_at, goals.name, goals.id`,
       ).map((row) => ({
         id: row.id, name: row.name, target: valueToAmount(row.target_minor), saved: valueToAmount(row.saved_minor),
         archivedAt: row.archived_at || null,
@@ -1669,19 +1769,20 @@ class FinanceDatabase {
     }));
     return {
       app: "Ledgerly",
-      version: 20,
+      version: 22,
       exportedAt: new Date().toISOString(),
       netWorthHistory: this.netWorthHistory(),
       monthlySpending: this.readRows("SELECT * FROM monthly_spending ORDER BY month, category, name").map(mapMonthlySpending),
       planCompletions: this.readRows("SELECT DISTINCT month FROM plan_completions ORDER BY month").flatMap((row) => this.planCompletions(row.month)),
       goalActivities: this.goalActivities().filter((entry) => entry.source === "manual"),
       profile: this.getProfile(),
+      emergencySavings: this.getEmergencySavings(),
       savingsTargetDefaults: this.getSavingsTargetDefaults(),
       accounts: this.accountBalances().map(({ currentBalance, savingsSetAside, ...account }) => account),
-      goals: this.readRows("SELECT id, name, target_minor, saved_minor, archived_at, tracking_mode, funding_year FROM goals").map((row) => ({
+      goals: this.readRows("SELECT id, name, target_minor, saved_minor, archived_at, tracking_mode, funding_year, sort_order FROM goals ORDER BY sort_order, created_at, name, id").map((row) => ({
         id: row.id, name: row.name, target: valueToAmount(row.target_minor), saved: valueToAmount(row.saved_minor),
         archivedAt: row.archived_at || null,
-        trackingMode: row.tracking_mode, fundingYear: row.funding_year,
+        trackingMode: row.tracking_mode, fundingYear: row.funding_year, sortOrder: row.sort_order,
       })),
       investments: this.readRows("SELECT id, name, type, frequency, contribution_minor, contributed_minor FROM investment_plans").map((row) => ({
         id: row.id, name: row.name, type: row.type, frequency: row.frequency,
@@ -1744,6 +1845,8 @@ class FinanceDatabase {
       this.run("DELETE FROM accounts");
       for (const account of accounts) this._insertAccount(account, recordId(account));
       for (const goal of goals) this._insertGoal(goal, recordId(goal));
+      this.run("DELETE FROM app_meta WHERE key = 'emergency_savings'");
+      if (backup.emergencySavings !== undefined) this._storeEmergencySavings(backup.emergencySavings);
       for (const entry of backup.goalActivities || []) this._insertGoalActivity(entry, recordId(entry));
       for (const plan of investments) this._insertInvestment(plan, recordId(plan));
       for (const holding of holdings) this._insertHolding(holding, recordId(holding));

@@ -2,6 +2,10 @@
 
 Ledgerly is a local-first personal finance app for account balances, savings goals, current investment holdings, transactions, and a month-by-month budget sheet.
 
+## Demo data
+
+Use **Show demo data** in the top bar to explore a fictional dataset across the app. Demo edits stay in a temporary, separate database. Select **Exit demo** to return to your own records. Starting a new demo creates a fresh sample dataset. Demo sessions expire after two hours or when the server restarts.
+
 ## Run locally
 
 Use Node.js 20 or newer. From this project folder:
@@ -78,13 +82,31 @@ The Monthly sheet tracks salary, additional money, Plan allocations, and credit 
 - Use the month selector to move between months. Copying a saved month carries over eligible rows and additional sources. Goal-funded spending is not copied, and copied Plan rows start unchecked.
 - Monthly spending tracks entries such as rent and household help separately. These entries do not deduct from net worth. Use **Copy** to reuse entries from another month.
 
+## Retirement
+
+Edit an account and enable **Retirement account** to include its balance and linked active investments in the Retirement dashboard. Credit cards cannot be designated for retirement. The dashboard shows allocations by account and investment type without creating duplicate holdings or goals.
+
+Use **Include retirement assets** at the top right of the Net Worth card to switch the displayed total and breakdown. The default includes retirement assets. This preference affects the view only and is saved in the browser. For mixed-purpose brokerage accounts, the flag includes all linked holdings, so use a separate account entry for the retirement portion.
+
+The Retirement dashboard shows the corpus and designated account count, with allocation charts and an account-by-account holdings list. Manage designation from the account form.
+
+## Emergency savings
+
+Open **Emergency savings** and link one or more existing goals. The dashboard uses their available balances, excluding archived goals, without creating new assets. Set a target number of months and either enter monthly essential expenses or use the Needs allocations from the current month's Plan.
+
+Coverage is available savings divided by monthly essentials. The target amount is monthly essentials multiplied by the target months. The dashboard also shows the percentage of the target reached and the amount still needed. Settings are included in JSON backups.
+
+The coverage donut visualizes progress toward the target. A color-coded bar shows the share of positive savings balances held in each linked goal. The savings-by-type chart groups linked holdings such as fixed deposits and savings. Goal-only contributions and goal-level spending are excluded from that chart. Reaching a target leaves the goal active so it can be spent from and replenished.
+
 ## Savings goals and investments
 
 A goal can track **Available savings balance** or **Annual funding**. Annual funding counts recorded contributions dated in the selected year, including linked Monthly sheet contributions. Spending reduces the available balance while annual funding progress stays unchanged. Opening savings and current holding values are excluded from annual funding. Existing goals default to balance tracking until edited.
 
+Drag the handle on an active goal row to change its priority. The arrow buttons also move goals earlier or later. The order is saved locally, appears on the Net Worth overview, and is included in backups.
+
 For a recurring spending fund, create or edit a goal with an annual target and funding year. Record contributions through the goal or linked Plan rows. Record spending through goal activity or a goal-funded Additional money source. The goal history shows contributions and spending.
 
-Investments can be linked to an account and a goal. Use the investment list filters and sorting to find holdings. Archiving a goal archives its linked holdings and excludes them from net worth. Restoring the goal reactivates them.
+Investments can be linked to an account and a goal. Types include EPF, stocks, mutual funds, fixed deposits, gold, ESPP and savings. Use the investment list filters and sorting to find holdings. Archiving a goal archives its linked holdings and excludes them from net worth. Restoring the goal reactivates them.
 
 The Card analyzer has been removed. Previously saved statement records remain in backups for compatibility.
 
